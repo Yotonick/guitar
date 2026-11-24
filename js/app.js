@@ -640,7 +640,7 @@ function ensureApi() {
       updateRouting();
       applyMix();
       hw.setTrack(renderedTrack);
-      hw.position(0, score.tempo || 120, false, true);
+      hw.position(0, score.tempo || 120, false, true, score.tempo || 120);
     }, 0);
   });
   api.renderFinished.on(() => hideLoader());
@@ -670,7 +670,7 @@ function ensureApi() {
     trainerOnPosition(e);
     hwTempo = e.modifiedTempo || hwTempo;
     if (renderedTrack) hw.setTrack(renderedTrack);
-    hw.position(e.currentTick, hwTempo, api.playerState === 1, e.isSeek);
+    hw.position(e.currentTick, hwTempo, api.playerState === 1, e.isSeek, e.originalTempo);
   });
   api.beatMouseUp.on((beat) => { if (beat && pick.active) onPickBar(beat); });
   if (api.playerFinished) api.playerFinished.on(() => {
@@ -910,7 +910,7 @@ $('#chip-trainer').onclick = () => {
 };
 
 /* ---------- Лента-гриф ---------- */
-const hw = createHighway($('#highway canvas'));
+const hw = createHighway($('#highway canvas'), { speed: store.get('hwSpeed', 1), onSpeed: (i, name) => { store.set('hwSpeed', i); toast('Скорость ленты: ' + name, 1200); } });
 let hwTempo = 120;
 function setHighway(on) {
   store.set('hw', on);
