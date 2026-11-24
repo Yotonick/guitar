@@ -550,7 +550,7 @@ function applyMix() {
   curScore.tracks.forEach((t, i) => {
     const v = userVol.has(i) ? userVol.get(i) : autoVol(t, shownT);
     api.changeTrackVolume([t], v);
-    const mute = muted.has(i) || (mixMode === 'minus' && t === shownT);
+    const mute = muted.has(i) || (mixMode === 'minus' && t === shownT) || (typeof together !== 'undefined' && together.on && t === shownT);
     api.changeTrackMute([t], mute);
   });
 }
@@ -673,11 +673,19 @@ function ensureApi() {
     hw.position(e.currentTick, hwTempo, api.playerState === 1, e.isSeek);
   });
   api.beatMouseUp.on((beat) => { if (beat && pick.active) onPickBar(beat); });
+  if (api.playerFinished) api.playerFinished.on(() => {
+    if (!together.on) return;
+    if (together.open) { judge(together.open, false); together.open = null; }
+    const had = together.hits + together.misses;
+    stopTogether();
+    if (had) showResults(false);
+  });
   return api;
 }
 
 function loadScore(data, meta, alreadyInPlayer) {
   stopPractice();
+  stopTogether();
   if (!alreadyInPlayer) showView('player');
   if (!ensureApi()) return;
   curSong = meta;
@@ -695,6 +703,7 @@ function loadScore(data, meta, alreadyInPlayer) {
 
 function loadTex(tex, meta) {
   stopPractice();
+  stopTogether();
   showView('player');
   if (!ensureApi()) return;
   curSong = meta;
@@ -741,6 +750,7 @@ $('#btn-fav').onclick = () => {
 };
 
 $('#btn-play').onclick = () => { if (practice.on) stopPractice(); if (api) api.playPause(); };
+$('#btn-stop').addEventListener('click', () => { if (together.on) stopTogether(true); });
 $('#btn-stop').onclick = () => api && api.stop();
 const seekEl = $('#seek');
 ['pointerdown', 'touchstart'].forEach((ev) => seekEl.addEventListener(ev, () => (seeking = true), { passive: true }));
@@ -919,6 +929,7 @@ const practice = { on: false, steps: [], i: 0, miss: 0, lapMiss: 0, laps: 0, det
 
 async function startPractice() {
   if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
+  stopTogether();
   if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку (кнопка «Дорожки»)');
   const steps = buildSteps(renderedTrack, api.playbackRange);
   if (!steps.length) return toast('На этой дорожке нет нот');
@@ -1052,8 +1063,162 @@ async function openInputs() {
     add('', 'По умолчанию');
     list.forEach((d, k) => d.deviceId && d.deviceId !== 'default' && add(d.deviceId, d.label || `Вход ${k + 1}`));
     body.append(box);
+    const lat = document.createElement('div');
+    lat.className = 'knob';
+    lat.style.marginTop = '14px';
+    lat.innerHTML = `<span>Задержка</span><input class="filled" type="range" min="0" max="400" step="10" value="${store.get('latency', 100)}" aria-label="Задержка звука"><output></output>`;
+    const li = $('input', lat), lo = $('output', lat);
+    const showLat = () => { lo.textContent = li.value; paintRange(li); };
+    showLat();
+    li.oninput = () => { store.set('latency', Number(li.value)); showLat(); };
+    const lh = document.createElement('div');
+    lh.className = 'mixhint';
+    lh.textContent = 'Для «Играй вместе»: на сколько миллисекунд звук доходит до микрофона позже. Если точные ноты засчитываются как промах «рано» — уменьши, «поздно» — увеличь. Bluetooth-наушники — 200–300.';
+    body.append(lat, lh);
   });
 }
+
+/* ---------- Режим «Играй вместе» ----------
+   Песня идёт в своём темпе, показанная дорожка заглушена (её играешь ты), каждая нота проверяется в своём окне
+   времени с поправкой на задержку. Итог: точность, лучшая серия и самые трудные такты. */
+const together = { on: false, steps: [], next: 0, open: null, hits: 0, misses: 0, streak: 0, best: 0, barMiss: new Map(), det: null, matcher: null, lastTick: 0 };
+const WIN_BEFORE = 160, WIN_AFTER = 380; // мс до и после ноты, когда удар засчитывается
+
+async function startTogether() {
+  if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
+  if (!playerReady) return toast('Звуки ещё грузятся — секунду');
+  if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку (кнопка «Дорожки»)');
+  const steps = buildSteps(renderedTrack, api.playbackRange);
+  if (!steps.length) return toast('На этой дорожке нет нот');
+  stopPractice();
+  stopTrainer();
+  if (tuner.listening) stopListening();
+  const det = new PitchDetector({ onFrame: onTogetherFrame, interval: 25 });
+  try { await det.start(store.get('micId', '')); }
+  catch (e) { return toast('Нет доступа к микрофону. Разрешите его в настройках браузера или Telegram', 4500); }
+  Object.assign(together, { on: true, steps, det, matcher: makeMatcher(det.sampleRate, { refractory: 90, needFrames: 1 }) });
+  resetRound();
+  const el = $('#practice');
+  el.classList.remove('hidden'); el.classList.add('together');
+  $('#pr-label').textContent = 'Точность';
+  $('#chip-together').classList.add('on');
+  hw.clearMarks();
+  applyMix(); // заглушить свою дорожку
+  api.stop();
+  if (api.playbackRange) api.tickPosition = api.playbackRange.startTick;
+  setTimeout(() => together.on && api.play(), 250);
+  toast('Играй вместе с песней. Твоя дорожка заглушена — играешь её ты', 3000);
+}
+
+function resetRound() {
+  Object.assign(together, { next: 0, open: null, hits: 0, misses: 0, streak: 0, best: 0, barMiss: new Map(), lastTick: 0 });
+  renderTogether();
+}
+
+function stopTogether(silent) {
+  if (!together.on) return;
+  together.on = false;
+  if (together.det) together.det.stop();
+  together.det = null;
+  const el = $('#practice');
+  el.classList.add('hidden'); el.classList.remove('together');
+  $('#pr-label').textContent = 'Сыграй';
+  $('#chip-together').classList.remove('on');
+  if (api) { api.pause(); applyMix(); }
+}
+
+function renderTogether() {
+  const done = together.hits + together.misses;
+  $('#pr-note').textContent = done ? Math.round((100 * together.hits) / done) + '%' : '—';
+  $('#pr-pos').innerHTML = `серия <span class="pr-streak">${together.streak}</span> · лучшая ${together.best}`;
+  $('#pr-count').textContent = `попал ${together.hits} из ${done} · всего нот ${together.steps.length}`;
+}
+
+function judge(step, ok) {
+  if (window.__tgLog) window.__tgLog.push(['JUDGE', step.tick, step.notes.map((x) => x.midi).join('+'), ok ? 'HIT' : 'miss']);
+  if (ok) {
+    together.hits++; together.streak++; together.best = Math.max(together.best, together.streak);
+    hw.mark(step.tick, 'hit'); flash('hit');
+  } else {
+    together.misses++; together.streak = 0;
+    together.barMiss.set(step.bar, (together.barMiss.get(step.bar) || 0) + 1);
+    hw.mark(step.tick, 'miss');
+  }
+  renderTogether();
+}
+
+let tgUiT = 0;
+function onTogetherFrame(buf) {
+  if (!together.on || !api) return;
+  const now = performance.now();
+  const playing = api.playerState === 1;
+  const rate = hw.tickRate(); // тиков в мс
+  const tickNow = hw.tick();
+  // круг цикла закончился (время прыгнуло назад) — итог круга
+  if (playing && tickNow < together.lastTick - 960) {
+    if (together.open) { judge(together.open, false); together.open = null; }
+    showResults(true);
+    resetRound();
+    hw.clearMarks();
+  }
+  together.lastTick = tickNow;
+  const r = together.matcher.frame(buf, now);
+  if (window.__tgLog) window.__tgLog.push([Math.round(tickNow), playing ? 1 : 0, r.heard != null ? Math.round(r.heard) : null, r.hit ? 1 : 0, Math.round(r.level * 100)]);
+  if (now - tgUiT > 90) { tgUiT = now; $('#pr-level').style.width = Math.round(r.level * 100) + '%'; $('#pr-heard').textContent = r.heard != null ? midiName(r.heard) : '—'; }
+  if (!playing || !rate) return;
+  // что сейчас должно звучать у тебя, с поправкой на задержку
+  const t = tickNow - store.get('latency', 100) * rate;
+  const before = WIN_BEFORE * rate, after = WIN_AFTER * rate;
+  const S = together.steps;
+  // при перемотке вперёд пропущенные ноты не считаем
+  while (together.next < S.length && S[together.next].tick < t - after * 2 && !together.open) together.next++;
+  if (together.open && t > together.open.tick + after) { judge(together.open, false); together.open = null; }
+  while (together.next < S.length && t >= S[together.next].tick - before) {
+    if (together.open) judge(together.open, false);
+    together.open = S[together.next++];
+    together.matcher.setTarget(together.open.notes.map((x) => x.midi), now);
+  }
+  if (r.hit && together.open) { judge(together.open, true); together.open = null; }
+}
+
+function showResults(lap) {
+  const done = together.hits + together.misses;
+  if (!done) return;
+  const acc = Math.round((100 * together.hits) / done);
+  const hard = [...together.barMiss.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const best = together.best;
+  openSheet(lap ? 'Круг пройден' : 'Итог', (body) => {
+    const g = document.createElement('div');
+    g.className = 'results';
+    g.innerHTML = `<div><b>${acc}%</b><span>точность</span></div><div><b>${together.hits}</b><span>из ${done} нот</span></div><div><b>${best}</b><span>лучшая серия</span></div>`;
+    body.append(g);
+    if (hard.length) {
+      const h = document.createElement('h3'); h.textContent = 'Где чаще мимо — погонять медленно:'; body.append(h);
+      const box = document.createElement('div'); box.className = 'hard-bars';
+      hard.forEach(([bar, n]) => {
+        const b = document.createElement('button');
+        b.innerHTML = `Такт ${bar + 1}<small>${n} ${n === 1 ? 'промах' : n < 5 ? 'промаха' : 'промахов'} → «Жди меня» на этом такте</small>`;
+        b.onclick = () => {
+          closeSheet();
+          stopTogether(true);
+          const mb = curScore.masterBars[bar];
+          api.playbackRange = barRange(mb); api.isLooping = true;
+          $('#btn-loop').classList.add('on');
+          api.tickPosition = mb.start;
+          setTimeout(startPractice, 200);
+        };
+        box.append(b);
+      });
+      body.append(box);
+    } else {
+      const p = document.createElement('div'); p.className = 'mixhint'; p.textContent = 'Ни одного промаха — можно поднять темп 🔥'; body.append(p);
+    }
+  });
+}
+
+$('#chip-together').onclick = () => (together.on ? stopTogether() : startTogether());
+$('#pr-close').addEventListener('click', () => { if (together.on) { const had = together.hits + together.misses; stopTogether(); if (had) showResults(false); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopTogether(); });
 
 /* ---------- Шторка «Дорожки» ---------- */
 const EYE = '<svg viewBox="0 0 24 24" class="ic"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';

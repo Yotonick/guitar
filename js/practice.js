@@ -66,7 +66,9 @@ export function chordPeriod(midis, sampleRate, maxTau = 2000) {
 /* ---------- Проверка ----------
    frame(buf, nowMs) возвращает { hit, miss, heard } для текущей цели.
    Засчитывается, когда после начала шага был щипок (рост громкости) и нужная нота держится 2 кадра подряд. */
-export function makeMatcher(sampleRate) {
+// opts: refractory — мин. пауза между щипками (мс), needFrames — сколько кадров подряд держится нота
+export function makeMatcher(sampleRate, opts = {}) {
+  const REFR = opts.refractory ?? 200, NEED = opts.needFrames ?? 2;
   const diff = new Float32Array(2048);
   let floor = 0.002;
   const env = [];
@@ -92,7 +94,7 @@ export function makeMatcher(sampleRate) {
     const recentMin = Math.min(...env.slice(0, -1), Infinity);
     // щипок: резкий рост громкости над недавним минимумом
     if (rms > gate && (prevRms < gate || (rms > recentMin * 1.6 && rms > prevRms * 1.25))) {
-      if (nowMs - onsetAt > 200) {
+      if (nowMs - onsetAt > REFR) {
         onsetAt = nowMs;
         if (target) { target.streak = 0; target.wrong = 0; target.missed = false; }
       }
@@ -103,10 +105,12 @@ export function makeMatcher(sampleRate) {
     const p = yin(x, sampleRate, diff);
     if (p && p.clarity > 0.8) out.heard = 69 + 12 * Math.log2(p.freq / 440);
     if (!target || onsetAt < target.stepAt - 150 || onsetAt === usedOnset) return out;
+    // сразу после щипка в окне анализа ещё старый звук (звенящая прошлая нота) — ждём, пока окно заполнится новым
+    if (nowMs - onsetAt < 40) return out;
 
     let ok = false;
     if (target.period) ok = aperiodicityAt(x, target.period) < 0.3;
-    if (!ok && target.midis.length > 1) {
+    if (!ok && target.midis.length > 1 && !target.period) {
       // аккорд: слышна одна из его нот (по периоду или по высоте)
       const pc = out.heard != null ? ((Math.round(out.heard) % 12) + 12) % 12 : -1;
       ok = target.midis.some((m) => aperiodicityAt(x, sampleRate / midiHz(m)) < 0.25) || target.pcs.has(pc);
@@ -114,13 +118,14 @@ export function makeMatcher(sampleRate) {
       if (!ok && target.dense && pc < 0) ok = true;
     }
     if (!ok && out.heard != null && target.midis.length === 1) {
-      // запас: YIN услышал ту же ноту (допускаем ошибку на октаву — низкие струны в микрофон телефона)
+      // запас: YIN услышал ту же ноту (допускаем октаву выше — низкие струны в микрофон телефона;
+      // октаву ниже — нет: так звучит бас, играющий тот же рифф)
       const d = out.heard - target.midis[0];
-      ok = Math.abs(d) < 0.45 || Math.abs(Math.abs(d) - 12) < 0.45;
+      ok = Math.abs(d) < 0.45 || Math.abs(d - 12) < 0.45;
     }
     if (ok) {
       target.streak++;
-      if (target.streak >= 2) { out.hit = true; usedOnset = onsetAt; }
+      if (target.streak >= NEED) { out.hit = true; usedOnset = onsetAt; }
     } else {
       target.streak = 0;
       if (out.heard != null && ++target.wrong >= 3 && !target.missed) { target.missed = true; out.miss = true; }

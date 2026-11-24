@@ -2,7 +2,8 @@
 // Порог тишины подстраивается под шум комнаты: тихая гитара в микрофон телефона тоже ловится.
 export class PitchDetector {
   // onFrame(buf, sampleRate) — вместо onPitch, если нужен сам звук (режим «Жди меня»)
-  constructor({ onPitch, onSilence, onFrame }) {
+  constructor({ onPitch, onSilence, onFrame, interval }) {
+    this.interval = interval || 50;
     this.onPitch = onPitch;
     this.onSilence = onSilence;
     this.onFrame = onFrame;
@@ -41,7 +42,7 @@ export class PitchDetector {
     this.buf = new Float32Array(this.analyser.fftSize);
     this.detect = makeDetector(this.ctx.sampleRate);
     this.running = true;
-    this.timer = setInterval(() => this.tick(), 50);
+    this.timer = setInterval(() => this.tick(), this.interval);
   }
 
   stop() {

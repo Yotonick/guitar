@@ -32,9 +32,19 @@ export function createHighway(canvas) {
       if (!voice) continue;
       for (const beat of voice.beats) {
         if (beat.isRest || !beat.notes || !beat.notes.length) continue;
-        const notes = beat.notes.filter((n) => !n.isTieDestination).map((n) => ({ lane: lanes - n.string, fret: n.fret, dead: n.isDead }));
+        const notes = beat.notes.filter((n) => !n.isTieDestination).map((n) => {
+          const lane = lanes - n.string;
+          const to = (m) => (m && m.beat ? { tick: m.beat.absolutePlaybackStart, lane: lanes - m.string, fret: m.fret } : null);
+          return {
+            lane, fret: n.fret, dead: n.isDead,
+            pm: n.isPalmMute, vib: n.vibrato > 0, harm: n.harmonicType > 0,
+            bend: n.hasBend && n.maxBendPoint ? n.maxBendPoint.value / 4 : 0, // в тонах: 1 = целый тон
+            slideOut: n.slideOutType || 0, slideIn: n.slideInType || 0, slideTo: to(n.slideTarget),
+            hp: n.isHammerPullOrigin ? to(n.hammerPullDestination) : null,
+          };
+        });
         if (!notes.length) continue;
-        events.push({ tick: beat.absolutePlaybackStart, dur: beat.playbackDuration, notes, top: Math.min(...notes.map((n) => n.lane)) });
+        events.push({ tick: beat.absolutePlaybackStart, dur: beat.playbackDuration, notes, top: Math.min(...notes.map((n) => n.lane)), pm: notes.every((n) => n.pm) });
       }
     }
     events.sort((a, b) => a.tick - b.tick);
@@ -145,6 +155,57 @@ export function createHighway(canvas) {
     }
     ctx.setLineDash([]);
 
+    // связи между нотами: глушение, слайды, хаммеры и пуллы
+    for (let k = i0; k < events.length; k++) {
+      const e = events[k];
+      const x = xOf(e.tick);
+      if (x - r > W) break;
+      const past = e.tick < cur - 2;
+      ctx.globalAlpha = past ? 0.35 : 1;
+      // P.M.: пунктир над нотой, тянется к следующей заглушённой
+      if (e.pm) {
+        const y = laneY(e.top) - r - 7;
+        const nx = events[k + 1] && events[k + 1].pm ? xOf(events[k + 1].tick) : x + r;
+        ctx.strokeStyle = 'rgba(239,230,216,0.55)'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(x - r, y); ctx.lineTo(nx, y); ctx.stroke(); ctx.setLineDash([]);
+        if (!(events[k - 1] && events[k - 1].pm)) {
+          ctx.fillStyle = 'rgba(239,230,216,0.8)'; ctx.font = '600 10px Golos, system-ui, sans-serif';
+          ctx.fillText('PM', x - r + 8, y - 7);
+        }
+      }
+      for (const n of e.notes) {
+        const y = laneY(n.lane);
+        const col = COLORS[n.lane % COLORS.length];
+        // слайд к следующей ноте: наклонная линия в сторону нового лада
+        if (n.slideTo && (n.slideOut === 1 || n.slideOut === 2)) {
+          const x2 = xOf(n.slideTo.tick), up = n.slideTo.fret > n.fret ? -1 : 1;
+          ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(x + r * 0.9, y - up * r * 0.55); ctx.lineTo(x2 - r * 0.9, y + up * r * 0.55); ctx.stroke();
+        } else if (n.slideOut >= 3) {
+          // слайд «в никуда» вверх или вниз
+          const up = n.slideOut === 3 || n.slideOut === 6 ? -1 : 1;
+          ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(x + r * 0.9, y); ctx.lineTo(x + r * 0.9 + 22, y + up * r * 0.9); ctx.stroke();
+        }
+        if (n.slideIn) {
+          const from = n.slideIn === 1 ? 1 : -1; // снизу — линия поднимается к ноте
+          ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(x - r * 0.9 - 20, y + from * r * 0.9); ctx.lineTo(x - r * 0.9, y); ctx.stroke();
+        }
+        // хаммер / пулл: дуга к следующей ноте на той же струне, буква h или p
+        if (n.hp) {
+          const x2 = xOf(n.hp.tick);
+          const ymid = y - r - 10;
+          ctx.strokeStyle = 'rgba(239,230,216,0.8)'; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.moveTo(x + r * 0.5, y - r * 0.8); ctx.quadraticCurveTo((x + x2) / 2, ymid - 8, x2 - r * 0.5, y - r * 0.8); ctx.stroke();
+          ctx.fillStyle = '#efe6d8'; ctx.font = '700 11px Golos, system-ui, sans-serif';
+          ctx.fillText(n.hp.fret > n.fret ? 'h' : 'p', (x + x2) / 2, ymid - 9);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.lineCap = 'butt';
+
     // ноты
     const now = performance.now();
     for (let k = i0; k < events.length; k++) {
@@ -174,7 +235,28 @@ export function createHighway(canvas) {
           ctx.globalAlpha = alpha;
         }
         ctx.fillStyle = fill;
-        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath();
+        if (n.harm) { ctx.moveTo(x, y - r * 1.15); ctx.lineTo(x + r * 1.15, y); ctx.lineTo(x, y + r * 1.15); ctx.lineTo(x - r * 1.15, y); ctx.closePath(); }
+        else ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        // вибрато: волна справа от ноты
+        if (n.vib) {
+          ctx.strokeStyle = fill; ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let w = 0; w <= 28; w += 2) { const xx = x + r + 3 + w, yy = y - r * 0.9 + Math.sin(w * 0.55) * 3; w ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); }
+          ctx.stroke();
+        }
+        // бенд: стрелка вверх и на сколько тянуть
+        if (n.bend > 0) {
+          const top = y - r - 20;
+          ctx.strokeStyle = '#efe6d8'; ctx.fillStyle = '#efe6d8'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(x + r * 0.7, y - r * 0.7); ctx.quadraticCurveTo(x + r * 1.3, y - r - 6, x + r * 1.1, top + 4); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(x + r * 1.1, top); ctx.lineTo(x + r * 1.1 - 4, top + 7); ctx.lineTo(x + r * 1.1 + 4, top + 7); ctx.closePath(); ctx.fill();
+          ctx.font = '700 11px Golos, system-ui, sans-serif';
+          const b = Math.round(n.bend * 4) / 4;
+          const lab = b === 0.25 ? '¼' : b === 0.5 ? '½' : b === 1 ? 'full' : b === 1.5 ? '1½' : String(b);
+          ctx.fillText(lab, x + r * 1.1, top - 7);
+        }
         ctx.fillStyle = '#1b1613';
         ctx.font = `700 ${Math.round(r * 1.05)}px "Fira Cond", "Arial Narrow", sans-serif`;
         ctx.fillText(n.dead ? '×' : String(n.fret), x, y + 0.5);
@@ -206,7 +288,7 @@ export function createHighway(canvas) {
     if (on && !raf) { shownTick = currentTick(); raf = requestAnimationFrame(draw); }
   }
 
-  return { setTrack, position, wait, stopWait, mark, clearMarks, show, get on() { return on; } };
+  return { tick: () => (!playing ? baseTick : baseTick + (performance.now() - baseAt) * rate), tickRate: () => rate, setTrack, position, wait, stopWait, mark, clearMarks, show, get on() { return on; } };
 }
 
 function roundRect(ctx, x, y, w, h, r) {
