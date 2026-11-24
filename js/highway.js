@@ -2,7 +2,7 @@
 // Мячик прыгает дугой от ноты к ноте, пунктирные дуги заранее показывают следующие ноты.
 // Позиция берётся из плеера (тики) и сглаживается между событиями; в «Жди меня» лента плавно подъезжает к ноте.
 
-const COLORS = ['#e8876f', '#f0a33a', '#e6d36a', '#93cf86', '#6fb7d8', '#b18be0', '#d48bb3', '#9aa8b8'];
+const COLORS = ['#FF8A7A', '#FFC35A', '#F2E36B', '#8EE08A', '#6EC3F2', '#B49BFF', '#E59BC8', '#A9B4C2'];
 // скорость ленты — пикселей за секунду песни (на медленной скорости плеера лента тоже медленнее)
 export const HW_SPEEDS = [{ name: 'медленно', pxs: 120 }, { name: 'средне', pxs: 180 }, { name: 'быстро', pxs: 260 }];
 const TPQ = 960; // тиков на четверть в alphaTab
@@ -120,7 +120,8 @@ export function createHighway(canvas, opts = {}) {
     if (Math.abs(target - shownTick) < 1) shownTick = target;
     const cur = shownTick;
 
-    const padT = 14, padB = 14, labelW = 26, hitX = labelW + 34;
+    const NEXT_H = 52, showNext = H >= 230 && events.length > 0;
+    const padT = 22, padB = showNext ? NEXT_H + 22 : 14, labelW = 26, hitX = labelW + 34;
     const laneH = (H - padT - padB) / lanes;
     const laneY = (i) => padT + laneH * (i + 0.5);
     const ppt = HW_SPEEDS[speed].pxs / ((origTempo / 60) * TPQ);
@@ -128,11 +129,11 @@ export function createHighway(canvas, opts = {}) {
     const r = Math.max(11, Math.min(19, laneH * 0.46));
 
     // струны и подписи
-    ctx.font = `600 12px Golos, system-ui, sans-serif`;
+    ctx.font = `600 12px Inter, system-ui, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (let i = 0; i < lanes; i++) {
       const y = laneY(i);
-      ctx.strokeStyle = 'rgba(239,230,216,0.16)';
+      ctx.strokeStyle = 'rgba(242,243,245,0.16)';
       ctx.lineWidth = 1 + (i / lanes) * 1.5; // нижние струны толще
       ctx.beginPath(); ctx.moveTo(labelW, y); ctx.lineTo(W, y); ctx.stroke();
       ctx.fillStyle = COLORS[i % COLORS.length];
@@ -140,7 +141,7 @@ export function createHighway(canvas, opts = {}) {
     }
     // такты (тонкие вертикальные линии)
     if (track && track.score) {
-      ctx.strokeStyle = 'rgba(239,230,216,0.08)'; ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(242,243,245,0.08)'; ctx.lineWidth = 1;
       for (const mb of track.score.masterBars) {
         const x = xOf(mb.start);
         if (x < hitX - 40 || x > W) continue;
@@ -148,10 +149,11 @@ export function createHighway(canvas, opts = {}) {
       }
     }
     // линия удара
-    ctx.fillStyle = 'rgba(240,163,58,0.10)';
-    ctx.fillRect(hitX - r - 2, 4, (r + 2) * 2, H - 8);
-    ctx.strokeStyle = 'rgba(240,163,58,0.85)'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(hitX, 4); ctx.lineTo(hitX, H - 4); ctx.stroke();
+    const hitBottom = H - padB + 10;
+    ctx.fillStyle = 'rgba(200,242,90,0.10)';
+    ctx.fillRect(hitX - r - 2, 4, (r + 2) * 2, hitBottom - 4);
+    ctx.strokeStyle = 'rgba(200,242,90,0.85)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(hitX, 4); ctx.lineTo(hitX, hitBottom); ctx.stroke();
 
     if (!events.length) { raf = requestAnimationFrame(draw); return; }
 
@@ -177,7 +179,7 @@ export function createHighway(canvas, opts = {}) {
         if (x2 - x1 < r * 2.5) continue;
         const y1 = laneY(a.top) - r, y2 = laneY(b.top) - r;
         const lift = Math.min(60, 18 + (x2 - x1) * 0.25);
-        ctx.strokeStyle = `rgba(239,230,216,${0.32 - k * 0.04})`;
+        ctx.strokeStyle = `rgba(242,243,245,${0.32 - k * 0.04})`;
         ctx.beginPath(); ctx.moveTo(x1, y1);
         ctx.quadraticCurveTo((x1 + x2) / 2, Math.min(y1, y2) - lift, x2, y2); ctx.stroke();
       }
@@ -196,10 +198,10 @@ export function createHighway(canvas, opts = {}) {
         const y = laneY(e.top) - r - 7;
         const nx = e.pmNext ? xOf(e.pmNext.tick) : x + r;
         const yy = laneY(lanes - 1) - r - 10 < y ? y : y; // над верхней нотой куска
-        ctx.strokeStyle = 'rgba(239,230,216,0.5)'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = 'rgba(242,243,245,0.5)'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
         ctx.beginPath(); ctx.moveTo(x - (e.pmStart ? r : 0), yy); ctx.lineTo(nx, yy); ctx.stroke(); ctx.setLineDash([]);
         if (e.pmStart) {
-          ctx.fillStyle = 'rgba(239,230,216,0.8)'; ctx.font = '600 10px Golos, system-ui, sans-serif';
+          ctx.fillStyle = 'rgba(242,243,245,0.8)'; ctx.font = '600 10px Inter, system-ui, sans-serif';
           ctx.fillText('PM', x - r + 8, y - 7);
         }
       }
@@ -226,9 +228,9 @@ export function createHighway(canvas, opts = {}) {
         if (n.hp) {
           const x2 = xOf(n.hp.tick);
           const ymid = y - r - 10;
-          ctx.strokeStyle = 'rgba(239,230,216,0.8)'; ctx.lineWidth = 1.8;
+          ctx.strokeStyle = 'rgba(242,243,245,0.8)'; ctx.lineWidth = 1.8;
           ctx.beginPath(); ctx.moveTo(x + r * 0.5, y - r * 0.8); ctx.quadraticCurveTo((x + x2) / 2, ymid - 8, x2 - r * 0.5, y - r * 0.8); ctx.stroke();
-          ctx.fillStyle = '#efe6d8'; ctx.font = '700 11px Golos, system-ui, sans-serif';
+          ctx.fillStyle = '#F2F3F5'; ctx.font = '700 11px Inter, system-ui, sans-serif';
           ctx.fillText(n.hp.fret > n.fret ? 'h' : 'p', (x + x2) / 2, ymid - 9);
         }
       }
@@ -240,7 +242,7 @@ export function createHighway(canvas, opts = {}) {
     const now = performance.now();
     let kEnd = i0;
     while (kEnd < events.length && xOf(events[kEnd].tick) - r <= W) kEnd++;
-    const colorOf = (e, n) => (hits.has(e.tick) ? '#93cf86' : misses.has(e.tick) ? '#d8705c' : COLORS[n.lane % COLORS.length]);
+    const colorOf = (e, n) => (hits.has(e.tick) ? '#C8F25A' : misses.has(e.tick) ? '#FF6B5B' : COLORS[n.lane % COLORS.length]);
     // расстояние до соседей с цифрами на той же струне — чтобы кружки не наезжали
     const roomOf = (k, n) => {
       let room = 1e9;
@@ -279,12 +281,12 @@ export function createHighway(canvas, opts = {}) {
         }
         if (e.tick === flashTick && now - flashAt < 350) {
           const f = (now - flashAt) / 350;
-          ctx.globalAlpha = (1 - f) * 0.6; ctx.strokeStyle = flashKind === 'hit' ? '#93cf86' : '#d8705c'; ctx.lineWidth = 3;
+          ctx.globalAlpha = (1 - f) * 0.6; ctx.strokeStyle = flashKind === 'hit' ? '#C8F25A' : '#FF6B5B'; ctx.lineWidth = 3;
           ctx.beginPath(); ctx.arc(x, y, nr + 4 + f * 14, 0, Math.PI * 2); ctx.stroke();
           ctx.globalAlpha = alpha;
         }
         // тёмная обводка отделяет наехавшие кружки
-        ctx.fillStyle = '#141110';
+        ctx.fillStyle = '#17181B';
         ctx.beginPath();
         if (n.harm) { ctx.moveTo(x, y - nr * 1.15 - 2); ctx.lineTo(x + nr * 1.15 + 2, y); ctx.lineTo(x, y + nr * 1.15 + 2); ctx.lineTo(x - nr * 1.15 - 2, y); ctx.closePath(); }
         else ctx.arc(x, y, nr + 2, 0, Math.PI * 2);
@@ -302,15 +304,15 @@ export function createHighway(canvas, opts = {}) {
         }
         if (n.bend > 0) {
           const top = y - nr - 20;
-          ctx.strokeStyle = '#efe6d8'; ctx.fillStyle = '#efe6d8'; ctx.lineWidth = 2;
+          ctx.strokeStyle = '#F2F3F5'; ctx.fillStyle = '#F2F3F5'; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.moveTo(x + nr * 0.7, y - nr * 0.7); ctx.quadraticCurveTo(x + nr * 1.3, y - nr - 6, x + nr * 1.1, top + 4); ctx.stroke();
           ctx.beginPath(); ctx.moveTo(x + nr * 1.1, top); ctx.lineTo(x + nr * 1.1 - 4, top + 7); ctx.lineTo(x + nr * 1.1 + 4, top + 7); ctx.closePath(); ctx.fill();
-          ctx.font = '700 11px Golos, system-ui, sans-serif';
+          ctx.font = '700 11px Inter, system-ui, sans-serif';
           const bb = Math.round(n.bend * 4) / 4;
           ctx.fillText(bb === 0.25 ? '¼' : bb === 0.5 ? '½' : bb === 1 ? 'full' : bb === 1.5 ? '1½' : String(bb), x + nr * 1.1, top - 7);
         }
-        ctx.fillStyle = '#1b1613';
-        ctx.font = `700 ${Math.round(nr * (n.fret >= 10 ? 1.05 : 1.3))}px "Fira Cond", "Arial Narrow", sans-serif`;
+        ctx.fillStyle = '#111214';
+        ctx.font = `700 ${Math.round(nr * (n.fret >= 10 ? 1.05 : 1.3))}px Inter, system-ui, sans-serif`;
         ctx.fillText(n.dead ? '×' : String(n.fret), x, y + 0.5);
       }
       ctx.globalAlpha = 1;
@@ -325,15 +327,42 @@ export function createHighway(canvas, opts = {}) {
       const y1 = laneY(prev.top) - r - 6, y2 = laneY(next.top) - r - 6;
       const lift = Math.min(70, 16 + span * ppt * 0.25);
       const by = y1 + (y2 - y1) * u - lift * 4 * u * (1 - u);
-      ctx.fillStyle = '#efe6d8';
-      ctx.shadowColor = 'rgba(240,163,58,0.8)'; ctx.shadowBlur = 10;
+      ctx.fillStyle = '#F2F3F5';
+      ctx.shadowColor = 'rgba(200,242,90,0.8)'; ctx.shadowBlur = 10;
       ctx.beginPath(); ctx.arc(hitX, Math.max(5, by), 5, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
     }
     ctx.restore();
 
-    ctx.font = '500 11px Golos, system-ui, sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(239,230,216,0.45)';
-    ctx.fillText('лента: ' + HW_SPEEDS[speed].name + ' ⇄', W - 8, 9);
+    // строка «Дальше»: ближайшие лады крупно — читается, даже когда на ленте тесно
+    if (showNext) {
+      const y0 = H - NEXT_H - 10, x0 = 10, w0 = W - 20;
+      ctx.fillStyle = '#1F2024';
+      roundRect(ctx, x0, y0, w0, NEXT_H, 14); ctx.fill();
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#8E9199'; ctx.font = '500 12px Inter, system-ui, sans-serif';
+      ctx.fillText('Дальше', x0 + 14, y0 + NEXT_H / 2);
+      const parts = [];
+      for (let k = Math.max(0, lowerBound(cur - 2)); k < events.length && parts.length < 10; k++) {
+        const e = events[k];
+        if (e.notes.every((n) => n.dot)) continue;
+        const ns = [...e.notes].sort((a, b) => b.lane - a.lane);
+        parts.push(ns.length > 1 ? ns.map((n) => (n.dead ? 'x' : n.fret)).join('-') : ns[0].dead ? 'x' : String(ns[0].fret));
+      }
+      ctx.font = '800 21px Inter, system-ui, sans-serif';
+      const room = w0 - 90;
+      let line = '';
+      for (const p of parts) {
+        const t = line ? line + ' · ' + p : p;
+        if (ctx.measureText(t).width > room) break;
+        line = t;
+      }
+      ctx.fillStyle = '#F2F3F5';
+      ctx.fillText(line || '—', x0 + 72, y0 + NEXT_H / 2 + 1);
+      ctx.textBaseline = 'middle';
+    }
+    ctx.font = '500 11px Inter, system-ui, sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(242,243,245,0.45)';
+    ctx.fillText('лента · ' + HW_SPEEDS[speed].name, W - 12, 12);
     ctx.textAlign = 'center';
     raf = requestAnimationFrame(draw);
   }

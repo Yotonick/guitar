@@ -26,8 +26,8 @@ if (tg) {
   try {
     tg.ready();
     tg.expand();
-    tg.setHeaderColor && tg.setHeaderColor('#1b1613');
-    tg.setBackgroundColor && tg.setBackgroundColor('#1b1613');
+    tg.setHeaderColor && tg.setHeaderColor('#111214');
+    tg.setBackgroundColor && tg.setBackgroundColor('#111214');
     tg.disableVerticalSwipes && tg.disableVerticalSwipes();
   } catch {}
 }
@@ -43,6 +43,7 @@ function toast(msg, ms = 2600) {
 }
 
 function openSheet(title, build) {
+  closeDrawers(true);
   $('#sheet-title').textContent = title;
   const body = $('#sheet-body');
   body.innerHTML = '';
@@ -54,7 +55,18 @@ function closeSheet() {
   $('#sheet').classList.add('hidden');
   $('#sheet-bg').classList.add('hidden');
 }
-$('#sheet-bg').addEventListener('click', closeSheet);
+$('#sheet-bg').addEventListener('click', () => { closeSheet(); closeDrawers(); });
+
+/* Шторки «Ещё» и «Практика»: статичные, внутри кнопки с обычными обработчиками */
+function openDrawer(id) {
+  closeDrawers(true);
+  $(id).classList.remove('hidden');
+  $('#sheet-bg').classList.remove('hidden');
+}
+function closeDrawers(keepBg) {
+  $$('.drawer').forEach((d) => d.classList.add('hidden'));
+  if (!keepBg && $('#sheet').classList.contains('hidden')) $('#sheet-bg').classList.add('hidden');
+}
 
 /* ---------- Навигация ---------- */
 let currentView = 'tuner';
@@ -594,12 +606,12 @@ function ensureApi() {
       staveProfile: A.StaveProfile.Tab,
       scale: 0.9,
       resources: {
-        staffLineColor: 'rgba(239,230,216,0.28)',
-        barSeparatorColor: 'rgba(239,230,216,0.45)',
-        mainGlyphColor: '#efe6d8',
-        secondaryGlyphColor: 'rgba(239,230,216,0.45)',
-        scoreInfoColor: '#a39686',
-        barNumberColor: 'rgba(240,163,58,0.85)',
+        staffLineColor: 'rgba(242,243,245,0.28)',
+        barSeparatorColor: 'rgba(242,243,245,0.45)',
+        mainGlyphColor: '#F2F3F5',
+        secondaryGlyphColor: 'rgba(242,243,245,0.45)',
+        scoreInfoColor: '#8E9199',
+        barNumberColor: 'rgba(200,242,90,0.85)',
       },
     },
     player: {
@@ -782,7 +794,7 @@ $('#chip-count').onclick = (e) => {
 $('#chip-view').onclick = (e) => {
   if (!api) return;
   viewMode = viewMode === 'tab' ? 'scoretab' : 'tab';
-  e.currentTarget.textContent = viewMode === 'tab' ? 'Табы' : 'Ноты + табы';
+  $('span', e.currentTarget).textContent = viewMode === 'tab' ? 'Табы' : 'Ноты + табы';
   api.settings.display.staveProfile = viewMode === 'tab' ? window.alphaTab.StaveProfile.Tab : window.alphaTab.StaveProfile.ScoreTab;
   api.updateSettings();
   api.render();
@@ -916,10 +928,13 @@ function setHighway(on) {
   store.set('hw', on);
   $('#highway').classList.toggle('hidden', !on);
   $('#chip-hw').classList.toggle('on', on);
+  $$('#view-seg button').forEach((b) => b.classList.toggle('on', (b.dataset.v === 'lane') === on));
+  $('#stage').classList.toggle('lane', on);
   if (on && renderedTrack) hw.setTrack(renderedTrack);
   hw.show(on);
 }
 $('#chip-hw').onclick = () => setHighway(!hw.on);
+$$('#view-seg button').forEach((b) => b.addEventListener('click', () => setHighway(b.dataset.v === 'lane')));
 setHighway(store.get('hw', true));
 
 /* ---------- Режим «Жди меня» ----------
@@ -1722,3 +1737,34 @@ setWhat(riffState.what);
 loadSimilar();
 syncTempoUi();
 renderSongs();
+
+
+/* ---------- Новые кнопки плеера ---------- */
+// скорость: по кругу 100 → 80 → 60 → 40, подпись следует за кнопками в «Ещё» (их меняет и тренер)
+const SPEED_ORDER = ['1', '0.8', '0.6', '0.4'];
+function syncSpeedBtn() {
+  const on = $('#speed-chips button.on');
+  const v = on ? Number(on.dataset.v) : 1;
+  $('#btn-speed').textContent = Math.round(v * 100) + '%';
+  $('#btn-speed').classList.toggle('on', v < 1);
+}
+$('#btn-speed').addEventListener('click', () => {
+  const cur = ($('#speed-chips button.on') || {}).dataset?.v || '1';
+  const next = SPEED_ORDER[(SPEED_ORDER.indexOf(cur) + 1) % SPEED_ORDER.length];
+  const b = $(`#speed-chips button[data-v="${next}"]`);
+  if (b) b.click();
+});
+new MutationObserver(syncSpeedBtn).observe($('#speed-chips'), { subtree: true, attributes: true, attributeFilter: ['class'] });
+syncSpeedBtn();
+
+$('#btn-more').addEventListener('click', () => openDrawer('#more-sheet'));
+$('#btn-practice').addEventListener('click', () => openDrawer('#practice-sheet'));
+$('#btn-inputs').addEventListener('click', () => { closeDrawers(); openInputs(); });
+// после выбора в шторке — закрыть её (скорость и «Табы» оставляют открытой, чтобы видеть результат)
+['#btn-stop', '#chip-count', '#chip-wait', '#chip-together', '#chip-trainer'].forEach((id) =>
+  $(id).addEventListener('click', () => { if (!$('#more-sheet').classList.contains('hidden') || !$('#practice-sheet').classList.contains('hidden')) closeDrawers(); }));
+// кнопка «Практика» подсвечивается, пока идёт какой-то режим
+new MutationObserver(() => {
+  const on = ['#chip-wait', '#chip-together', '#chip-trainer'].some((id) => $(id).classList.contains('on'));
+  $('#btn-practice').classList.toggle('on', on);
+}).observe($('#practice-sheet'), { subtree: true, attributes: true, attributeFilter: ['class'] });
