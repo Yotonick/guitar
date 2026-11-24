@@ -289,3 +289,28 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 .tun-row select { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; color: var(--text); }
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--safe-t) + 14px); background: var(--s2); border: 1px solid var(--line); padding: 11px 16px; border-radius: 12px; font-size: 14px; z-index: 30; max-width: 86vw; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+
+/* ---------- Режим «Жди меня» ---------- */
+.practice { margin: 0 0 10px; padding: 12px 14px 10px; background: var(--s1); border: 1px solid var(--line); border-radius: 14px; transition: border-color .15s, background .15s; }
+.practice.hidden { display: none; }
+.practice.hit { border-color: var(--ok); background: var(--ok-soft); }
+.practice.miss { border-color: #d8705c; background: rgba(216,112,92,.12); }
+.pr-main { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.pr-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.pr-note { font-family: var(--display); font-weight: 700; font-size: 44px; line-height: 1; color: var(--amber); }
+.practice.hit .pr-note { color: var(--ok); }
+.pr-pos { font-size: 14px; color: var(--text); margin-top: 2px; }
+.pr-side { text-align: right; min-width: 0; }
+.pr-heard { font-size: 14px; color: var(--muted); }
+.pr-heard b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.practice.miss .pr-heard b { color: #e8876f; }
+.pr-meter { width: 120px; height: 6px; margin: 6px 0 6px auto; border-radius: 3px; background: var(--bg-deep); overflow: hidden; }
+.pr-meter i { display: block; height: 100%; width: 0; background: var(--amber); transition: width .06s linear; }
+.pr-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pr-ctrls { display: flex; gap: 6px; margin-top: 10px; overflow-x: auto; scrollbar-width: none; }
+.pr-ctrls::-webkit-scrollbar { display: none; }
+.pr-ctrls .chip { padding: 7px 11px; font-size: 13px; }
+.pr-ctrls .pr-icon { min-width: 38px; font-size: 17px; line-height: 1; padding: 6px 10px; }
+.pr-ctrls #pr-close { margin-left: auto; }
+.input-list button { display: block; width: 100%; text-align: left; padding: 13px 4px; border-bottom: 1px solid var(--line); }
+.input-list button.on { color: var(--amber); }

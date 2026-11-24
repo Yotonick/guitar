@@ -106,6 +106,27 @@
         <div id="loader" class="loader hidden"><div class="spin"></div><span id="loader-text">Загрузка…</span></div>
       </div>
       <div class="controls" id="controls">
+        <div id="practice" class="practice hidden" aria-live="polite">
+          <div class="pr-main">
+            <div class="pr-target">
+              <div class="pr-label">Сыграй</div>
+              <div id="pr-note" class="pr-note">—</div>
+              <div id="pr-pos" class="pr-pos"></div>
+            </div>
+            <div class="pr-side">
+              <div class="pr-heard">Слышу: <b id="pr-heard">—</b></div>
+              <div class="pr-meter" title="Уровень входа"><i id="pr-level"></i></div>
+              <div id="pr-count" class="pr-count"></div>
+            </div>
+          </div>
+          <div class="pr-ctrls">
+            <button id="pr-prev" class="chip pr-icon" aria-label="Предыдущая нота">‹</button>
+            <button id="pr-hear" class="chip">Послушать</button>
+            <button id="pr-skip" class="chip pr-icon" aria-label="Пропустить ноту">›</button>
+            <button id="pr-input" class="chip">Вход</button>
+            <button id="pr-close" class="chip pr-icon" aria-label="Выйти из режима">✕</button>
+          </div>
+        </div>
         <div class="seek">
           <span id="t-cur">0:00</span>
           <input id="seek" class="filled" type="range" min="0" max="1000" value="0" aria-label="Позиция">
@@ -126,6 +147,7 @@
           <div class="speed" id="speed-chips" role="group" aria-label="Скорость">
             <button data-v="0.4">40</button><button data-v="0.6">60</button><button data-v="0.8">80</button><button data-v="1" class="on">100%</button>
           </div>
+          <button id="chip-wait" class="chip">Жди меня</button>
           <button id="chip-metro" class="chip">Метроном</button>
           <button id="chip-count" class="chip">Отсчёт</button>
           <button id="chip-trainer" class="chip">Тренер</button>

@@ -1,5 +1,6 @@
 import { TUNINGS, NOTE_NAMES, getTuning, noteName, noteOctave, midiToLabel, midiToFreq, freqToMidi, matchTuning } from './tunings.js';
-import { PitchDetector } from './tuner.js';
+import { PitchDetector, listInputs } from './tuner.js';
+import { buildSteps, makeMatcher, stepLabel, midiName } from './practice.js';
 import { GENRES, generateRiff } from './riff.js';
 import { STYLES, parseStyleQuery, trainModel, generateRiff as aiRiff, varyRiff, collectSongs, MODEL_VERSION, tuningLabel, riffToTex } from './riffai.js';
 import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
@@ -351,7 +352,7 @@ async function startListening() {
     return;
   }
   try {
-    await detector.start();
+    await detector.start(store.get('micId', ''));
   } catch (e) {
     toast('Нет доступа к микрофону. Разрешите его в настройках браузера или Telegram', 4500);
     return;
@@ -667,6 +668,7 @@ function ensureApi() {
 }
 
 function loadScore(data, meta, alreadyInPlayer) {
+  stopPractice();
   if (!alreadyInPlayer) showView('player');
   if (!ensureApi()) return;
   curSong = meta;
@@ -683,6 +685,7 @@ function loadScore(data, meta, alreadyInPlayer) {
 }
 
 function loadTex(tex, meta) {
+  stopPractice();
   showView('player');
   if (!ensureApi()) return;
   curSong = meta;
@@ -728,7 +731,7 @@ $('#btn-fav').onclick = () => {
   toast(added ? 'Добавлено в избранное' : 'Убрано из избранного');
 };
 
-$('#btn-play').onclick = () => api && api.playPause();
+$('#btn-play').onclick = () => { if (practice.on) stopPractice(); if (api) api.playPause(); };
 $('#btn-stop').onclick = () => api && api.stop();
 const seekEl = $('#seek');
 ['pointerdown', 'touchstart'].forEach((ev) => seekEl.addEventListener(ev, () => (seeking = true), { passive: true }));
@@ -886,6 +889,144 @@ $('#chip-trainer').onclick = () => {
     body.append(go);
   });
 };
+
+/* ---------- Режим «Жди меня» ----------
+   Курсор стоит на ноте, пока она не прозвучит в микрофон (или во вход USB-процессора), потом идёт дальше.
+   Если стоит цикл — проходится только выбранный фрагмент, по кругу. */
+const practice = { on: false, steps: [], i: 0, miss: 0, lapMiss: 0, laps: 0, det: null, matcher: null, muteUntil: 0, flashT: 0, track: null };
+
+async function startPractice() {
+  if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
+  if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку (кнопка «Дорожки»)');
+  const steps = buildSteps(renderedTrack, api.playbackRange);
+  if (!steps.length) return toast('На этой дорожке нет нот');
+  stopTrainer();
+  api.pause();
+  if (tuner.listening) stopListening();
+  const det = new PitchDetector({ onFrame: onPracticeFrame });
+  try {
+    await det.start(store.get('micId', ''));
+  } catch (e) {
+    toast(window.isSecureContext ? 'Нет доступа к микрофону. Разрешите его в настройках браузера или Telegram' : 'Для микрофона нужен https', 4500);
+    return;
+  }
+  Object.assign(practice, { on: true, steps, det, matcher: makeMatcher(det.sampleRate), miss: 0, lapMiss: 0, laps: 0, track: renderedTrack, muteUntil: performance.now() + 400 });
+  // начинаем с ноты под курсором (или с начала фрагмента)
+  const t = api.tickPosition || 0;
+  let i = steps.findIndex((s) => s.tick >= t - 5);
+  if (i < 0) i = 0;
+  $('#practice').classList.remove('hidden');
+  $('#chip-wait').classList.add('on');
+  goStep(i);
+  toast(api.playbackRange ? 'Играй ноты фрагмента — жду каждую' : 'Играй ноты по порядку — жду каждую. Для куска поставь цикл', 3000);
+}
+
+function stopPractice() {
+  if (!practice.on) return;
+  practice.on = false;
+  if (practice.det) practice.det.stop();
+  practice.det = null;
+  $('#practice').classList.add('hidden');
+  $('#chip-wait').classList.remove('on');
+}
+
+function goStep(i) {
+  const n = practice.steps.length;
+  if (i >= n) {
+    practice.laps++;
+    toast(practice.lapMiss ? `Круг пройден! Ошибок: ${practice.lapMiss}` : 'Круг пройден без ошибок 🔥', 2600);
+    practice.lapMiss = 0;
+    i = 0;
+  }
+  if (i < 0) i = 0;
+  practice.i = i;
+  const st = practice.steps[i];
+  api.tickPosition = st.tick; // курсор встаёт на ноту
+  if (api.scrollToCursor) try { api.scrollToCursor(); } catch (e) {}
+  practice.matcher.setTarget(st.notes.map((x) => x.midi), performance.now());
+  const lab = stepLabel(st);
+  $('#pr-note').textContent = lab.big;
+  $('#pr-pos').textContent = lab.small;
+  $('#pr-count').textContent = `${i + 1} / ${n} · такт ${st.bar + 1}` + (practice.miss ? ` · ошибок ${practice.miss}` : '');
+}
+
+function flash(kind) {
+  const el = $('#practice');
+  el.classList.remove('hit', 'miss');
+  void el.offsetWidth;
+  el.classList.add(kind);
+  clearTimeout(practice.flashT);
+  practice.flashT = setTimeout(() => el.classList.remove(kind), kind === 'hit' ? 260 : 700);
+}
+
+let prUiT = 0;
+function onPracticeFrame(buf) {
+  if (!practice.on) return;
+  // сменили дорожку — пересобираем ноты
+  if (practice.track !== renderedTrack) {
+    practice.track = renderedTrack;
+    practice.steps = buildSteps(renderedTrack, api.playbackRange);
+    if (!practice.steps.length) { stopPractice(); return toast('На этой дорожке нет нот'); }
+    goStep(0);
+  }
+  const now = performance.now();
+  if (now < practice.muteUntil) return; // звучит «Послушать» — не принимаем его за игру
+  const r = practice.matcher.frame(buf, now);
+  if (now - prUiT > 90) {
+    prUiT = now;
+    $('#pr-level').style.width = Math.round(r.level * 100) + '%';
+    $('#pr-heard').textContent = r.heard != null ? midiName(r.heard) : '—';
+  }
+  if (r.miss) { practice.miss++; practice.lapMiss++; flash('miss'); $('#pr-count').textContent = $('#pr-count').textContent.replace(/ · ошибок \d+$/, '') + ` · ошибок ${practice.miss}`; }
+  if (r.hit) { flash('hit'); goStep(practice.i + 1); }
+}
+
+$('#chip-wait').onclick = () => (practice.on ? stopPractice() : startPractice());
+$('#pr-close').onclick = () => stopPractice();
+$('#pr-skip').onclick = () => practice.on && goStep(practice.i + 1);
+$('#pr-prev').onclick = () => practice.on && goStep(Math.max(0, practice.i - 1));
+$('#pr-hear').onclick = () => {
+  if (!practice.on || !api) return;
+  const st = practice.steps[practice.i];
+  practice.muteUntil = performance.now() + 1600;
+  try { api.playBeat(st.beat); } catch (e) {}
+  setTimeout(() => practice.on && practice.matcher.setTarget(st.notes.map((x) => x.midi), performance.now()), 1600);
+};
+$('#pr-input').onclick = () => openInputs();
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPractice(); });
+
+// Выбор входа: микрофон телефона, USB-процессор, звуковая карта. Запоминается и для тюнера.
+async function openInputs() {
+  let list = [];
+  try { list = await listInputs(); } catch (e) {}
+  const cur = store.get('micId', '');
+  openSheet('Вход звука', (body) => {
+    const hint = document.createElement('div');
+    hint.className = 'mixhint';
+    hint.textContent = 'Если у процессора есть USB, подключи его к телефону (через OTG) или к компьютеру — он появится здесь как вход, и ноты будут ловиться идеально. Без него слушает микрофон: играй ближе к телефону.';
+    body.append(hint);
+    const box = document.createElement('div');
+    box.className = 'input-list';
+    const add = (id, name) => {
+      const b = document.createElement('button');
+      b.textContent = name;
+      b.classList.toggle('on', id === cur);
+      b.onclick = async () => {
+        store.set('micId', id);
+        closeSheet();
+        if (practice.on && practice.det) {
+          practice.det.stop();
+          try { await practice.det.start(id); practice.matcher = makeMatcher(practice.det.sampleRate); goStep(practice.i); } catch (e) { toast('Не удалось открыть этот вход'); stopPractice(); }
+        }
+        toast('Вход: ' + name);
+      };
+      box.append(b);
+    };
+    add('', 'По умолчанию');
+    list.forEach((d, k) => d.deviceId && d.deviceId !== 'default' && add(d.deviceId, d.label || `Вход ${k + 1}`));
+    body.append(box);
+  });
+}
 
 /* ---------- Шторка «Дорожки» ---------- */
 const EYE = '<svg viewBox="0 0 24 24" class="ic"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';

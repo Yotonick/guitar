@@ -1,23 +1,30 @@
 // Тюнер: микрофон -> фильтр -> алгоритм YIN -> частота
 // Порог тишины подстраивается под шум комнаты: тихая гитара в микрофон телефона тоже ловится.
 export class PitchDetector {
-  constructor({ onPitch, onSilence }) {
+  // onFrame(buf, sampleRate) — вместо onPitch, если нужен сам звук (режим «Жди меня»)
+  constructor({ onPitch, onSilence, onFrame }) {
     this.onPitch = onPitch;
     this.onSilence = onSilence;
+    this.onFrame = onFrame;
     this.running = false;
     this.ctx = null;
     this.stream = null;
     this.timer = null;
   }
 
-  async start() {
+  // deviceId — выбранный вход (микрофон, USB-процессор, звуковая карта); если его нет, берётся вход по умолчанию
+  async start(deviceId) {
     if (this.running) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('no-mic-api');
     }
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
+    } catch (e) {
+      if (!deviceId || e.name === 'NotAllowedError') throw e;
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio }); // выбранный вход отключили
+    }
     const AC = window.AudioContext || window.webkitAudioContext;
     this.ctx = new AC();
     if (this.ctx.state === 'suspended') await this.ctx.resume();
@@ -48,10 +55,20 @@ export class PitchDetector {
   tick() {
     if (!this.running) return;
     this.analyser.getFloatTimeDomainData(this.buf);
+    if (this.onFrame) return this.onFrame(this.buf, this.ctx.sampleRate);
     const res = this.detect(this.buf);
     if (res) this.onPitch(res.freq, res.clarity, res.rms);
     else this.onSilence && this.onSilence();
   }
+
+  get sampleRate() { return this.ctx ? this.ctx.sampleRate : 48000; }
+}
+
+// Список входов для выбора (подписи доступны только после разрешения на микрофон)
+export async function listInputs() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+  const all = await navigator.mediaDevices.enumerateDevices();
+  return all.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications');
 }
 
 // Детектор с плавающим порогом тишины: следит за уровнем шума и ловит всё, что заметно громче него
