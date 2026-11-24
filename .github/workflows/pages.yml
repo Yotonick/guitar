@@ -1,6 +1,6 @@
 # Деплой сайта на GitHub Pages с увеличенным временем ожидания.
 # Стандартный деплой сдаётся через 10 минут, а с тяжёлыми саундфонтами
-# GitHub иногда раскладывает файлы дольше. Здесь ждём до 30 минут.
+# GitHub иногда раскладывает файлы дольше. Здесь ждём до 10 минут на попытку и делаем повтор.
 name: Deploy site
 
 on:
@@ -35,12 +35,32 @@ jobs:
 
       - uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
 
+      # GitHub видит только что загруженный архив не сразу (иначе «No artifacts named github-pages»)
+      - name: Подождать, пока архив появится
+        run: sleep 20
+
       - name: Deploy to GitHub Pages
-        id: deployment
+        id: deploy1
+        continue-on-error: true
         uses: actions/deploy-pages@v4
         with:
-          timeout: 1800000
+          timeout: 600000
+
+      - name: Ещё раз через минуту, если не вышло
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy to GitHub Pages (повтор)
+        id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          timeout: 600000
+
+      - name: Адрес сайта
+        id: deployment
+        run: echo "page_url=${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url }}" >> "$GITHUB_OUTPUT"
