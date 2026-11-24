@@ -279,7 +279,7 @@ const gaugeWrap = $('.gauge-wrap');
 applyGaugeStyle();
 
 function onPitch(freq, clarity) {
-  if (clarity < 0.8) return onSilence();
+  if (clarity < 0.72) return onSilence();
   tuner.hist.push(freq);
   if (tuner.hist.length > 5) tuner.hist.shift();
   const f = median(tuner.hist);
@@ -522,7 +522,7 @@ document.addEventListener('input', (e) => { if (e.target.matches && e.target.mat
 /* --- звуки и микшер --- */
 const SOUNDFONTS = {
   // живой Fender (сырой — в усилитель, чистый — запечённый), живой бас Yamaha и барабаны MuldjordKit поверх MuseScore
-  amp: { name: 'Гитара + усилитель', file: 'vendor/alphatab/soundfont/MuseScore_General_Lite.sf3', overlay: ['vendor/alphatab/soundfont/EGuitar_Live.sf3', 'vendor/alphatab/soundfont/Bass_Live.sf3', 'vendor/alphatab/soundfont/Drums_Live.sf3'], amp: true },
+  amp: { name: 'Гитара + усилитель', file: 'vendor/alphatab/soundfont/MuseScore_General_Lite.sf3', overlay: ['vendor/alphatab/soundfont/EGuitar_Live.sf3', 'vendor/alphatab/soundfont/Bass_Live.sf3', 'vendor/alphatab/soundfont/Drums_Live.sf3?v=2'], amp: true },
   muse: { name: 'MuseScore General', file: 'vendor/alphatab/soundfont/MuseScore_General_Lite.sf3' },
   gu: { name: 'GeneralUser GS', file: 'vendor/alphatab/soundfont/GeneralUser-GS.sf2' },
 };

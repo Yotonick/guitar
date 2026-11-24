@@ -1,4 +1,5 @@
-// Тюнер: микрофон -> алгоритм YIN -> частота
+// Тюнер: микрофон -> фильтр -> алгоритм YIN -> частота
+// Порог тишины подстраивается под шум комнаты: тихая гитара в микрофон телефона тоже ловится.
 export class PitchDetector {
   constructor({ onPitch, onSilence }) {
     this.onPitch = onPitch;
@@ -21,14 +22,19 @@ export class PitchDetector {
     this.ctx = new AC();
     if (this.ctx.state === 'suspended') await this.ctx.resume();
     const src = this.ctx.createMediaStreamSource(this.stream);
+    // срез гула ниже 45 Гц и шипения выше ~1,5 кГц: YIN меньше путается в гармониках и шуме
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 45; hp.Q.value = 0.7;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 1500; lp.Q.value = 0.7;
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 4096;
     this.analyser.smoothingTimeConstant = 0;
-    src.connect(this.analyser);
+    src.connect(hp); hp.connect(lp); lp.connect(this.analyser);
     this.buf = new Float32Array(this.analyser.fftSize);
-    this.diff = new Float32Array(2048);
+    this.detect = makeDetector(this.ctx.sampleRate);
     this.running = true;
-    this.timer = setInterval(() => this.tick(), 60);
+    this.timer = setInterval(() => this.tick(), 50);
   }
 
   stop() {
@@ -42,24 +48,35 @@ export class PitchDetector {
   tick() {
     if (!this.running) return;
     this.analyser.getFloatTimeDomainData(this.buf);
-    const x = this.buf;
+    const res = this.detect(this.buf);
+    if (res) this.onPitch(res.freq, res.clarity, res.rms);
+    else this.onSilence && this.onSilence();
+  }
+}
+
+// Детектор с плавающим порогом тишины: следит за уровнем шума и ловит всё, что заметно громче него
+export function makeDetector(sampleRate) {
+  const diff = new Float32Array(2048);
+  let floor = 0.002; // оценка шума комнаты
+  return (x) => {
     let sum = 0;
     for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
     const rms = Math.sqrt(sum / x.length);
-    if (rms < 0.006) {
-      this.onSilence && this.onSilence(rms);
-      return;
-    }
-    const res = yin(x, this.ctx.sampleRate, this.diff);
-    if (res) this.onPitch(res.freq, res.clarity, rms);
-    else this.onSilence && this.onSilence(rms);
-  }
+    // шум: быстро вниз, медленно вверх (струна не успевает «стать шумом»)
+    floor = rms < floor ? floor * 0.7 + rms * 0.3 : floor * 0.995 + rms * 0.005;
+    const gate = Math.max(0.0003, floor * 1.5);
+    if (rms < gate) return null;
+    const res = yin(x, sampleRate, diff);
+    if (!res || res.clarity < 0.72) return null;
+    res.rms = rms;
+    return res;
+  };
 }
 
 // YIN (de Cheveigné & Kawahara), частоты 50..1200 Гц
 export function yin(x, sampleRate, diff) {
   const W = 2048;
-  const tauMax = Math.min(W - 1, Math.floor(sampleRate / 50));
+  const tauMax = Math.min(W - 1, Math.floor(sampleRate / 50), x.length - W - 1);
   const tauMin = Math.max(2, Math.floor(sampleRate / 1200));
   const d = diff || new Float32Array(W);
   // функция разности
@@ -78,7 +95,7 @@ export function yin(x, sampleRate, diff) {
     running += d[tau];
     d[tau] = running === 0 ? 1 : (d[tau] * tau) / running;
   }
-  const TH = 0.14;
+  const TH = 0.15;
   let tau = -1;
   for (let t = tauMin; t <= tauMax; t++) {
     if (d[t] < TH) {
@@ -87,11 +104,21 @@ export function yin(x, sampleRate, diff) {
       break;
     }
   }
-  if (tau < 0) return null;
+  if (tau < 0) {
+    // чистого провала нет (шумный микрофон) — берём самый глубокий, если он достаточно уверенный
+    let best = tauMin;
+    for (let t = tauMin + 1; t <= tauMax; t++) if (d[t] < d[best]) best = t;
+    if (d[best] > 0.28) return null;
+    tau = best;
+    // самый глубокий провал часто на удвоенном периоде: ищем такой же провал на половине (октава выше)
+    const half = Math.round(tau / 2);
+    for (let t = Math.max(tauMin, half - 2); t <= half + 2; t++) if (d[t] < d[tau] + 0.06) { tau = t; break; }
+  }
+  if (tau <= tauMin || tau >= tauMax) return null;
   // параболическая интерполяция
   const a = d[tau - 1];
   const b = d[tau];
-  const c = d[Math.min(tau + 1, tauMax)];
+  const c = d[tau + 1];
   const denom = 2 * (2 * b - c - a);
   const shift = denom !== 0 ? (c - a) / denom : 0;
   const better = tau + shift;
