@@ -1,6 +1,7 @@
 import { TUNINGS, NOTE_NAMES, getTuning, noteName, noteOctave, midiToLabel, midiToFreq, freqToMidi, matchTuning } from './tunings.js';
 import { PitchDetector, listInputs } from './tuner.js';
 import { buildSteps, makeMatcher, stepLabel, midiName } from './practice.js';
+import { createHighway } from './highway.js';
 import { GENRES, generateRiff } from './riff.js';
 import { STYLES, parseStyleQuery, trainModel, generateRiff as aiRiff, varyRiff, collectSongs, MODEL_VERSION, tuningLabel, riffToTex } from './riffai.js';
 import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
@@ -638,6 +639,8 @@ function ensureApi() {
       if (api.tracks.length !== 1 || api.tracks[0] !== score.tracks[want]) api.renderTracks([score.tracks[want]]);
       updateRouting();
       applyMix();
+      hw.setTrack(renderedTrack);
+      hw.position(0, score.tempo || 120, false, true);
     }, 0);
   });
   api.renderFinished.on(() => hideLoader());
@@ -655,13 +658,19 @@ function ensureApi() {
     applyMix();
     toast('Звуки готовы — можно играть', 1800);
   });
-  api.playerStateChanged.on((e) => { $('#btn-play').innerHTML = e.state === 1 ? PAUSE_SVG : PLAY_SVG; });
+  api.playerStateChanged.on((e) => {
+    $('#btn-play').innerHTML = e.state === 1 ? PAUSE_SVG : PLAY_SVG;
+    hw.position(api.tickPosition, hwTempo, e.state === 1, false);
+  });
   api.playerPositionChanged.on((e) => {
     totalMs = e.endTime;
     $('#t-cur').textContent = fmtTime(e.currentTime);
     $('#t-end').textContent = fmtTime(e.endTime);
     if (!seeking && e.endTime) { $('#seek').value = Math.round((e.currentTime / e.endTime) * 1000); paintRange($('#seek')); }
     trainerOnPosition(e);
+    hwTempo = e.modifiedTempo || hwTempo;
+    if (renderedTrack) hw.setTrack(renderedTrack);
+    hw.position(e.currentTick, hwTempo, api.playerState === 1, e.isSeek);
   });
   api.beatMouseUp.on((beat) => { if (beat && pick.active) onPickBar(beat); });
   return api;
@@ -890,6 +899,19 @@ $('#chip-trainer').onclick = () => {
   });
 };
 
+/* ---------- Лента-гриф ---------- */
+const hw = createHighway($('#highway canvas'));
+let hwTempo = 120;
+function setHighway(on) {
+  store.set('hw', on);
+  $('#highway').classList.toggle('hidden', !on);
+  $('#chip-hw').classList.toggle('on', on);
+  if (on && renderedTrack) hw.setTrack(renderedTrack);
+  hw.show(on);
+}
+$('#chip-hw').onclick = () => setHighway(!hw.on);
+setHighway(store.get('hw', true));
+
 /* ---------- Режим «Жди меня» ----------
    Курсор стоит на ноте, пока она не прозвучит в микрофон (или во вход USB-процессора), потом идёт дальше.
    Если стоит цикл — проходится только выбранный фрагмент, по кругу. */
@@ -917,6 +939,7 @@ async function startPractice() {
   if (i < 0) i = 0;
   $('#practice').classList.remove('hidden');
   $('#chip-wait').classList.add('on');
+  hw.clearMarks();
   goStep(i);
   toast(api.playbackRange ? 'Играй ноты фрагмента — жду каждую' : 'Играй ноты по порядку — жду каждую. Для куска поставь цикл', 3000);
 }
@@ -928,6 +951,7 @@ function stopPractice() {
   practice.det = null;
   $('#practice').classList.add('hidden');
   $('#chip-wait').classList.remove('on');
+  hw.stopWait();
 }
 
 function goStep(i) {
@@ -937,11 +961,13 @@ function goStep(i) {
     toast(practice.lapMiss ? `Круг пройден! Ошибок: ${practice.lapMiss}` : 'Круг пройден без ошибок 🔥', 2600);
     practice.lapMiss = 0;
     i = 0;
+    hw.clearMarks();
   }
   if (i < 0) i = 0;
   practice.i = i;
   const st = practice.steps[i];
   api.tickPosition = st.tick; // курсор встаёт на ноту
+  hw.wait(st.tick);
   if (api.scrollToCursor) try { api.scrollToCursor(); } catch (e) {}
   practice.matcher.setTarget(st.notes.map((x) => x.midi), performance.now());
   const lab = stepLabel(st);
@@ -978,12 +1004,13 @@ function onPracticeFrame(buf) {
     $('#pr-heard').textContent = r.heard != null ? midiName(r.heard) : '—';
   }
   if (r.miss) { practice.miss++; practice.lapMiss++; flash('miss'); $('#pr-count').textContent = $('#pr-count').textContent.replace(/ · ошибок \d+$/, '') + ` · ошибок ${practice.miss}`; }
-  if (r.hit) { flash('hit'); goStep(practice.i + 1); }
+  if (r.miss) hw.mark(practice.steps[practice.i].tick, 'miss');
+  if (r.hit) { flash('hit'); hw.mark(practice.steps[practice.i].tick, 'hit'); goStep(practice.i + 1); }
 }
 
 $('#chip-wait').onclick = () => (practice.on ? stopPractice() : startPractice());
 $('#pr-close').onclick = () => stopPractice();
-$('#pr-skip').onclick = () => practice.on && goStep(practice.i + 1);
+$('#pr-skip').onclick = () => { if (practice.on) { hw.mark(practice.steps[practice.i].tick, 'miss'); goStep(practice.i + 1); } };
 $('#pr-prev').onclick = () => practice.on && goStep(Math.max(0, practice.i - 1));
 $('#pr-hear').onclick = () => {
   if (!practice.on || !api) return;
@@ -1094,7 +1121,7 @@ $('#btn-tracks').onclick = () => {
           show.className = 'mini' + (shown ? ' on' : '');
           show.innerHTML = EYE;
           show.setAttribute('aria-label', 'Показать табы этой дорожки');
-          show.onclick = () => { renderedTrack = t; userVol = new Map(); api.renderTracks([t]); updateHeader(); applyMix(); drawRows(); };
+          show.onclick = () => { renderedTrack = t; hw.setTrack(t); userVol = new Map(); api.renderTracks([t]); updateHeader(); applyMix(); drawRows(); };
           row.append(show);
         }
         const m = document.createElement('button');
