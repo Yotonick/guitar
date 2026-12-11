@@ -8,7 +8,7 @@ import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
 import { bundleToTex } from './songsterr.js';
 import { repairTex } from './texfix.js';
 import { installAmpHook, setAmp, AMP, loadAmpPrefs, saveAmpPrefs } from './amp.js';
-import { initScales } from './scales.js';
+import { initScales } from './scales.js?v=2';
 import { store, getApiBase, setApiBase, searchSongs, fetchTab, favorites, history } from './data.js';
 
 installAmpHook(); window.__AMP = AMP; window.__setAmp = setAmp;
