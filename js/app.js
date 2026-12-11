@@ -8,6 +8,7 @@ import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
 import { bundleToTex } from './songsterr.js';
 import { repairTex } from './texfix.js';
 import { installAmpHook, setAmp, AMP, loadAmpPrefs, saveAmpPrefs } from './amp.js';
+import { initScales } from './scales.js';
 import { store, getApiBase, setApiBase, searchSongs, fetchTab, favorites, history } from './data.js';
 
 installAmpHook(); window.__AMP = AMP; window.__setAmp = setAmp;
@@ -70,14 +71,24 @@ function closeDrawers(keepBg) {
 
 /* ---------- Навигация ---------- */
 let currentView = 'tuner';
+let scales = null; // тренажёр гамм, создаётся при первом открытии
 function showView(name) {
   if (currentView === 'tuner' && name !== 'tuner') stopListening();
+  if (currentView === 'scales' && name !== 'scales' && scales) scales.stop();
   currentView = name;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-  $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.view === name));
+  const tab = name === 'scales' ? 'riff' : name; // тренажёр живёт внутри «Рифф»
+  $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.view === tab));
   if (name === 'songs') renderSongs();
 }
 $$('#tabbar button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+
+/* ---------- Тренажёр гамм (Synyster mode) ---------- */
+$('#btn-scales').onclick = () => {
+  if (!scales) scales = initScales({ store, toast });
+  showView('scales');
+};
+$('#sc-back').onclick = () => showView('riff');
 
 /* ---------- Выбор строя (общий) ---------- */
 function pickTuning({ title, current, includeAuto, includeCustom, onPick }) {

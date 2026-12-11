@@ -160,7 +160,9 @@
 
     <!-- РИФФ -->
     <section id="view-riff" class="view">
-      <header class="top"><h1>Рифф</h1></header>
+      <header class="top"><h1>Рифф</h1>
+        <button id="btn-scales" class="pill sc-entry" aria-label="Тренажёр гамм"><svg viewBox="0 0 24 24" class="ic sm"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Тренажёр</button>
+      </header>
       <div class="scroll">
         <div id="riff-mode" class="seg riff-mode">
           <button data-v="ai" class="on">ИИ-генератор</button>
@@ -204,6 +206,55 @@
         <h2 class="sub-h" id="similar-h">Похожие песни на Songsterr</h2>
         <div id="similar"></div>
       </div>
+    </section>
+    <!-- ТРЕНАЖЁР (открывается из «Рифф») -->
+    <section id="view-scales" class="view">
+      <header class="top sc-top">
+        <button id="sc-back" class="icon-btn" aria-label="Назад"><svg viewBox="0 0 24 24" class="ic"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <h1>Тренажёр</h1>
+        <span class="sc-tag">Synyster mode</span>
+      </header>
+      <div class="scroll sc-scroll">
+        <div id="sc-daily" class="sc-daily">
+          <div><div class="sc-daily-h">Упражнение дня</div><div class="sc-daily-what"></div></div>
+          <button class="chip on">Взять</button>
+        </div>
+
+        <div class="label">Тональность</div>
+        <div id="sc-roots" class="chips"></div>
+        <div class="label">Гамма</div>
+        <div id="sc-scales" class="chips"></div>
+        <p id="sc-desc" class="sc-desc"></p>
+
+        <div class="label">Позиция</div>
+        <div id="sc-pos" class="seg sc-pos"></div>
+        <div id="sc-board" class="sc-board"></div>
+        <div class="sc-legend"><span><i class="lg root"></i>тоника</span><span><i class="lg char"></i>характерная нота</span><span><i class="lg"></i>гамма</span></div>
+
+        <div class="label">Секвенция</div>
+        <div id="sc-pats" class="seg"></div>
+        <div id="sc-tab" class="sc-tab"></div>
+
+        <div class="sc-tempo">
+          <div class="sc-bpm-row">
+            <button id="sc-minus" class="icon-btn" aria-label="Медленнее">−</button>
+            <div class="sc-bpm"><b id="sc-bpm">60</b><span>bpm</span></div>
+            <button id="sc-plus" class="icon-btn" aria-label="Быстрее">+</button>
+          </div>
+          <div class="sc-ladder">
+            <button id="sc-dirty" class="chip">Грязно −5</button>
+            <button id="sc-clean" class="chip on">Чисто +5</button>
+          </div>
+          <div id="sc-best" class="muted small center"></div>
+        </div>
+
+        <div class="label">Звук</div>
+        <div id="sc-sound" class="seg">
+          <button data-v="notes">Ноты + клик</button>
+          <button data-v="click">Только клик</button>
+        </div>
+      </div>
+      <div class="sc-bottom"><button id="sc-play" class="primary big">Играть</button></div>
     </section>
   </main>
 
