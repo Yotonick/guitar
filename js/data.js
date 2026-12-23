@@ -1,4 +1,6 @@
-// Доступ к Songsterr (через свой прокси-воркер) и локальное хранилище
+// Поиск и загрузка табов GProTab.net (через свой прокси-воркер) и локальное хранилище
+import { parseScore, scoreToParts } from './gpscore.js';
+
 const LS = {
   get(key, def) {
     try {
@@ -33,14 +35,29 @@ async function apiFetch(path) {
   return res;
 }
 
-export async function searchSongs(q, size = 20) {
+export async function searchSongs(q, size = 300) {
   const res = await apiFetch(`/search?q=${encodeURIComponent(q)}&size=${size}`);
   return res.json();
 }
 
-export async function fetchTab(id) {
-  const res = await apiFetch(`/tab?id=${encodeURIComponent(id)}`);
-  return res.json();
+// файл Guitar Pro; id = «исполнитель/песня»
+export async function fetchFile(id) {
+  const res = await apiFetch(`/file?id=${encodeURIComponent(id)}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+// ноты для обучения ИИ
+export async function fetchTab(song) {
+  const score = parseScore(await fetchFile(song.id));
+  return { id: song.id, title: song.title, artist: song.artist, parts: scoreToParts(score) };
+}
+
+// Песни, сохранённые во времена Songsterr, имеют числовой id: ищем такую же на GProTab
+export const isOldId = (id) => /^\d+$/.test(String(id));
+export async function findSame(song) {
+  const res = await searchSongs(`${song.artist || ''} ${song.title}`.trim());
+  if (!res.length) throw new Error('этой песни нет на GProTab');
+  return res[0];
 }
 
 // Избранное и история

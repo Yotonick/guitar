@@ -5,11 +5,10 @@ import { createHighway } from './highway.js';
 import { GENRES, generateRiff } from './riff.js';
 import { STYLES, parseStyleQuery, trainModel, generateRiff as aiRiff, varyRiff, collectSongs, MODEL_VERSION, tuningLabel, riffToTex } from './riffai.js';
 import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
-import { bundleToTex } from './songsterr.js';
 import { repairTex } from './texfix.js';
 import { installAmpHook, setAmp, AMP, loadAmpPrefs, saveAmpPrefs } from './amp.js';
 import { initScales } from './scales.js?v=2';
-import { store, getApiBase, setApiBase, searchSongs, fetchTab, favorites, history } from './data.js';
+import { store, getApiBase, setApiBase, searchSongs, fetchTab, fetchFile, findSame, isOldId, favorites, history } from './data.js';
 
 installAmpHook(); window.__AMP = AMP; window.__setAmp = setAmp;
 
@@ -422,7 +421,7 @@ function songRow(song, extra) {
 function noApiBox() {
   const d = document.createElement('div');
   d.className = 'note-box';
-  d.innerHTML = `<b>Поиск Songsterr не подключён.</b><br>Вставь адрес своего воркера Cloudflare — инструкция в README. А пока можно открыть свой файл Guitar Pro или сгенерировать рифф.`;
+  d.innerHTML = `<b>Поиск табов не подключён.</b><br>Вставь адрес своего воркера Cloudflare — инструкция в README. А пока можно открыть свой файл Guitar Pro или сгенерировать рифф.`;
   const btn = document.createElement('button');
   btn.className = 'primary';
   btn.style.marginTop = '12px';
@@ -487,7 +486,7 @@ $('#search-input').addEventListener('input', (e) => { if (!e.target.value) rende
 
 function openSettings() {
   openSheet('Настройки', (body) => {
-    body.innerHTML = `<div class="label" style="margin-top:0">Адрес воркера Cloudflare — через него идёт поиск Songsterr</div>
+    body.innerHTML = `<div class="label" style="margin-top:0">Адрес воркера Cloudflare — через него идёт поиск табов</div>
       <input id="api-input" class="field" type="url" inputmode="url" placeholder="https://guitar-proxy.xxx.workers.dev" value="${esc(getApiBase())}">
       <button class="primary" id="api-save">Сохранить</button>
       <button class="ghost" id="hist-clear">Очистить недавние</button>`;
@@ -511,12 +510,10 @@ async function openSong(song) {
   ensureApi();
   showLoader('Загружаю табулатуру…');
   try {
-    const bundle = await fetchTab(song.id);
-    bundle.title = bundle.title || song.title;
-    bundle.artist = bundle.artist || song.artist;
-    const tex = bundleToTex(bundle);
+    const src = isOldId(song.id) ? await findSame(song) : song;
+    const data = await fetchFile(src.id);
     history.add(song);
-    loadTex(tex, song);
+    loadScore(data, song);
   } catch (err) {
     hideLoader();
     toast(err.message === 'NO_API' ? 'Сначала укажите адрес воркера в настройках' : 'Не удалось загрузить: ' + err.message, 4500);
@@ -1553,7 +1550,8 @@ async function ensureModel(st, force, needLead) {
   if (!force) {
     const m = getModel(st);
     if (m && (!needLead || hasLead(m))) return m;
-    if (m) return upgradeLead(st, m);
+    // модель со старыми id Songsterr доучить не на чем: учим заново
+    if (m && m.songs.some((s) => s.id && !isOldId(s.id))) return upgradeLead(st, m);
   }
   if (training && training.key === st.key) return training.promise;
   const promise = (async () => {
@@ -1594,7 +1592,7 @@ async function upgradeLead(st, m) {
       const work = async () => {
         while (queue.length) {
           const s = queue.shift();
-          try { songs.push(await fetchTab(s.id)); } catch (e) { /* пропускаем */ }
+          try { songs.push(await fetchTab(s)); } catch (e) { /* пропускаем */ }
           done++;
           setProgress(0.05 + 0.9 * (done / list.length), `Учу соло: ${done}/${list.length}`);
           $('#ai-status').textContent = `${s.artist} — ${s.title}`;
@@ -1617,7 +1615,7 @@ async function upgradeLead(st, m) {
 function updateAiStatus() {
   const box = $('#ai-status');
   if (riffState.mode !== 'ai') { box.textContent = 'Простой генератор: правила жанра, работает без интернета.'; return; }
-  if (!getApiBase()) { box.innerHTML = 'Для ИИ нужен воркер Songsterr: подключи его на вкладке «Песни». Пока работает простой генератор.'; return; }
+  if (!getApiBase()) { box.innerHTML = 'Для ИИ нужен воркер: подключи его на вкладке «Песни». Пока работает простой генератор.'; return; }
   if (training) return;
   const st = riffState.style;
   const m = getModel(st);
@@ -1727,7 +1725,7 @@ async function loadSimilar() {
     $('#similar-h').textContent = 'На чём учился ИИ';
     return renderSimilar(m.songs.filter((s) => s.id));
   }
-  $('#similar-h').textContent = 'Похожие песни на Songsterr';
+  $('#similar-h').textContent = 'Похожие песни';
   if (!getApiBase()) { box.innerHTML = '<div class="note-box">Подключи воркер Cloudflare в настройках на вкладке «Песни» — здесь появятся песни этого стиля с табами.</div>'; return; }
   const id = st.key;
   if (similarCache[id]) return renderSimilar(similarCache[id]);

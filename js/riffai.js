@@ -1,8 +1,8 @@
-// ИИ-генератор риффов: учится на настоящих табах Songsterr и сочиняет новые риффы в том же духе.
+// ИИ-генератор риффов: учится на настоящих табах и сочиняет новые риффы в том же духе.
 // Модель: ритмические рисунки тактов + цепь Маркова по нотам (относительно тоники) + приёмы
 // + барабанные грувы, снятые с тех же песен. Всё считается прямо в браузере, без сервера.
 import { TUNINGS, matchTuning, noteName, noteOctave } from './tunings.js';
-import { gmDrum } from './songsterr.js';
+import { gmDrum } from './drummap.js';
 
 export const MODEL_VERSION = 2;
 
@@ -72,7 +72,7 @@ const sixteenths = (dur) => {
   return Math.abs(x - Math.round(x)) < 1e-6 && x >= 1 ? Math.round(x) : null;
 };
 
-/* ---------- разбор табов Songsterr ---------- */
+/* ---------- разбор табов ---------- */
 export function partProgram(part) {
   const id = part.data && part.data.instrumentId;
   if (typeof id === 'number') return id;
@@ -213,7 +213,7 @@ const isRiffBar = (ev, tonic) => {
 };
 
 /* ---------- обучение ---------- */
-// songs: [{ title, artist, parts:[{kind, name, instrument, data}] }] — то, что отдаёт воркер /tab
+// songs: [{ title, artist, parts:[{kind, name, instrument, data}] }] — то, что отдаёт fetchTab из data.js
 export function trainModel(songs, meta = {}) {
   const M = {
     v: MODEL_VERSION, key: meta.key || '', name: meta.name || '', at: Date.now(),
@@ -732,12 +732,12 @@ export function riffToTex(M, riff, opts = {}) {
 }
 
 /* ---------- сбор песен для обучения ---------- */
-// api: { searchSongs(q, size), fetchTab(id) }; onProgress(done, total, text)
+// api: { searchSongs(q, size), fetchTab(song) }; onProgress(done, total, text)
 export async function collectSongs(style, api, onProgress = () => {}, target = 22) {
   const artists = style.artists;
   const per = Math.max(2, Math.min(8, Math.ceil(target / artists.length)));
   onProgress(0, 1, 'Ищу песни…');
-  const lists = await Promise.all(artists.map((a) => api.searchSongs(a, 12).catch(() => [])));
+  const lists = await Promise.all(artists.map((a) => api.searchSongs(a, 200).catch(() => [])));
   const picked = [];
   const seen = new Set();
   lists.forEach((list, i) => {
@@ -746,7 +746,7 @@ export async function collectSongs(style, api, onProgress = () => {}, target = 2
     const src = own.length ? own : (style.builtin ? [] : list);
     let n = 0;
     for (const s of src) {
-      const k = (s.artist + '|' + s.title).toLowerCase().replace(/\(.*?\)|live|remaster(ed)?/g, '').trim();
+      const k = (s.artist + '|' + s.title).toLowerCase().replace(/\(.*?\)|live|remaster(ed)?/g, '').trim().replace(/\s+\d+$/, ''); // «Blind 2» — другая версия той же песни
       if (seen.has(k)) continue;
       seen.add(k);
       picked.push(s);
@@ -762,13 +762,13 @@ export async function collectSongs(style, api, onProgress = () => {}, target = 2
     while (queue.length) {
       const s = queue.shift();
       try {
-        const tab = await api.fetchTab(s.id);
+        const tab = await api.fetchTab(s);
         songs.push(tab);
       } catch (e) { /* песню пропускаем */ }
       done++;
       onProgress(done, total, `${s.artist} — ${s.title}`);
     }
   }
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await Promise.all([worker(), worker()]); // сайт небольшой, не нагружаем
   return songs;
 }
