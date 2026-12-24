@@ -142,7 +142,7 @@ const LETTER = {};
 'абвгдежзи'.split('').forEach((c, i) => { LETTER[c] = i + 28; });
 'клмнопрстуфхцчшщ'.split('').forEach((c, i) => { LETTER[c] = i + 37; });
 'ъыьэюяй'.split('').forEach((c) => { LETTER[c] = 53; });
-const ALIAS = { киш: 'король и шут', гроб: 'гражданская оборона', го: 'гражданская оборона', сплины: 'сплин', би2: 'би-2', агата: 'агата кристи', тгк: 'триагрутрика', иван: 'иван дорн' };
+const ALIAS = { киш: 'король и шут', гроб: 'гражданская оборона', би2: 'би-2' };
 const ruPage = async (path) => (await get(path, RU_SITE)).text();
 
 async function ruLetter(ch) { // [{ path: '53/yuta', name: 'Юта', n: 12 }]
@@ -162,7 +162,6 @@ async function ruSongs(a) {
 }
 async function searchRu(raw) {
   const w = raw.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9-]+/g, ' ').trim().split(' ').slice(0, 7);
-  if (ALIAS[w[0]]) w.splice(0, 1, ...ALIAS[w[0]].split(' '));
   const letters = new Map();
   const near = (list, name) => { // точное имя, иначе опечатка
     const want = tight(name);
@@ -187,7 +186,8 @@ async function searchRu(raw) {
   return [];
 }
 // оба каталога сразу; для русского запроса русский архив первым
-async function search(raw) {
+async function search(q) {
+  const raw = q.trim().split(/\s+/).map((x) => ALIAS[x.toLowerCase()] || x).join(' '); // «киш лесник», «лесник киш»
   const rus = /[а-яё]/i.test(raw);
   let err = null;
   const quiet = (p) => p.catch((e) => { err = e; return []; }); // один сайт лежит — ищем на другом
