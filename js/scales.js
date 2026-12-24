@@ -1,6 +1,7 @@
 // Тренажёр «Synyster»: гаммы на грифе, позиции по 3 ноты на струну,
 // секвенции с табами, свой звук (щипок + клик) и лестница темпа.
 import { NOTE_NAMES, midiToFreq, TUNINGS, getTuning } from './tunings.js';
+import { TECH, getTech } from './technique.js';
 
 let OPEN = getTuning('std').notes; // от 6-й струны к 1-й, меняется выбором строя
 // аппликатуры «по 3 на струну» рассчитаны на обычные интервалы между струнами
@@ -107,11 +108,14 @@ function pluck(m) {
   bufCache.set(m, buf);
   return buf;
 }
-function playNote(m, t) {
+function playNote(m, t, k) {
   const src = ctx.createBufferSource();
   src.buffer = pluck(m);
+  // бенд: нота плавно поднимается на тон; вибрато качает высоту
+  if (k === 'b') { src.playbackRate.setValueAtTime(1, t); src.playbackRate.setValueAtTime(1, t + 0.12); src.playbackRate.linearRampToValueAtTime(1.1225, t + 0.38); }
+  if (k === '~') for (let i = 0; i < 24; i++) src.playbackRate.setValueAtTime(1 + 0.012 * Math.sin(i * 0.9), t + 0.1 + i * 0.03);
   const g = ctx.createGain();
-  g.gain.value = 0.8;
+  g.gain.value = k === 'h' || k === 'p' ? 0.55 : 0.8;
   src.connect(g).connect(ctx.destination);
   src.start(t);
 }
@@ -146,12 +150,14 @@ export function initScales({ store, toast, onPlay }) {
   const el = {
     daily: $('#sc-daily'), roots: $('#sc-roots'), scales: $('#sc-scales'), desc: $('#sc-desc'),
     pos: $('#sc-pos'), board: $('#sc-board'), pats: $('#sc-pats'), tab: $('#sc-tab'),
-    bpm: $('#sc-bpm'), best: $('#sc-best'), sound: $('#sc-sound'), play: $('#sc-play'), tune: $('#sc-tune'),
+    bpm: $('#sc-bpm'), best: $('#sc-best'), sound: $('#sc-sound'), play: $('#sc-play'), tune: $('#sc-tune'), mode: $('#sc-mode'), tech: $('#sc-tech'), tip: $('#sc-tip'),
   };
-  const st = Object.assign({ root: 4, scale: 'harm', pos: 1, pattern: 'by3', sound: 'notes', tuning: 'std' }, store.get('scalesState', {}));
+  const st = Object.assign({ root: 4, scale: 'harm', pos: 1, pattern: 'by3', sound: 'notes', tuning: 'std', mode: 'scale', tech: 'chrom' }, store.get('scalesState', {}));
   const tempos = store.get('scalesTempo', {});
-  const save = () => store.set('scalesState', { root: st.root, scale: st.scale, pos: st.pos, pattern: st.pattern, sound: st.sound, tuning: st.tuning });
-  const tKey = () => st.scale + ':' + st.pattern;
+  const save = () => store.set('scalesState', { root: st.root, scale: st.scale, pos: st.pos, pattern: st.pattern, sound: st.sound, tuning: st.tuning, mode: st.mode, tech: st.tech });
+  const isTech = () => st.mode === 'tech';
+  const npbNow = () => (isTech() ? getTech(st.tech).npb : getPattern(st.pattern).npb);
+  const tKey = () => (isTech() ? 'tech:' + st.tech : st.scale + ':' + st.pattern);
   const tempo = () => (tempos[tKey()] ||= { bpm: 60, best: 0 });
   const saveTempo = () => store.set('scalesTempo', tempos);
 
@@ -166,6 +172,12 @@ export function initScales({ store, toast, onPlay }) {
 
   function renderControls() {
     const sc = getScale(st.scale);
+    document.querySelectorAll('.sc-only').forEach((x) => x.classList.toggle('hidden', isTech()));
+    document.querySelectorAll('.tech-only').forEach((x) => x.classList.toggle('hidden', !isTech()));
+    el.mode.querySelectorAll('button').forEach((b) => { b.classList.toggle('on', b.dataset.v === st.mode); b.onclick = () => { stop(); st.mode = b.dataset.v; update(); }; });
+    el.tech.innerHTML = TECH.map((g) => `<div class="label">${g.group}</div><div class="genres">${g.list.map((t) => `<button data-v="${t.id}"${t.id === st.tech ? ' class="on"' : ''}>${t.name}</button>`).join('')}</div>`).join('');
+    el.tech.querySelectorAll('button').forEach((b) => (b.onclick = () => { stop(); st.tech = b.dataset.v; update(); }));
+    el.tip.textContent = getTech(st.tech).tip;
     chipRow(el.roots, NOTE_NAMES.map((n, i) => ({ label: n, v: i })), (it) => it.v === st.root, (it) => { st.root = it.v; update(); });
     chipRow(el.tune, TUNES.map((t) => ({ label: t.name, v: t.id })), (it) => it.v === st.tuning, (it) => { st.tuning = it.v; update(); });
     chipRow(el.scales, SCALES.map((s) => ({ label: s.name, v: s.id })), (it) => it.v === st.scale, (it) => {
@@ -188,7 +200,7 @@ export function initScales({ store, toast, onPlay }) {
 
   function renderBoard() {
     const sc = getScale(st.scale);
-    const whole = st.pos === 0;
+    const whole = !isTech() && st.pos === 0;
     let list;
     if (whole) {
       list = [];
@@ -226,7 +238,7 @@ export function initScales({ store, toast, onPlay }) {
     const curN = cur >= 0 ? seq[cur] : null;
     for (const n of list) {
       const i = pc(n.m - st.root);
-      const cls = i === 0 ? 'root' : sc.ch.includes(i) ? 'char' : '';
+      const cls = isTech() ? '' : i === 0 ? 'root' : sc.ch.includes(i) ? 'char' : '';
       const on = curN && curN.s === n.s && curN.f === n.f ? ' now' : '';
       svg += `<g class="sb-note ${cls}${on}" data-m="${n.m}" transform="translate(${x(n.f)},${y(n.s)})"><circle r="14"/><text y="4">${NOTE_NAMES[pc(n.m)]}</text></g>`;
     }
@@ -236,11 +248,12 @@ export function initScales({ store, toast, onPlay }) {
   }
 
   function renderTab() {
-    const g = getPattern(st.pattern).group;
+    const g = isTech() ? npbNow() : getPattern(st.pattern).group;
     el.tab.innerHTML = seq.map((n, i) => {
       const cells = [5, 4, 3, 2, 1, 0].map((s) => `<i>${s === n.s ? '<b>' + n.f + '</b>' : ''}</i>`).join('');
       const gap = (i + 1) % g === 0 ? ' gap' : '';
-      return `<div class="tc${gap}${i === cur ? ' now' : ''}" data-i="${i}">${cells}</div>`;
+      const top = isTech() ? `<u>${n.k || '&nbsp;'}</u>` : '', bottom = isTech() ? `<u>${n.d || '&nbsp;'}</u>` : '';
+      return `<div class="tc${gap}${i === cur ? ' now' : ''}" data-i="${i}">${top}${cells}${bottom}</div>`;
     }).join('');
   }
   function markTab() {
@@ -263,8 +276,13 @@ export function initScales({ store, toast, onPlay }) {
   function update() {
     OPEN = getTuning(st.tuning).notes;
     const sc = getScale(st.scale);
-    notes = positionNotes(st.root, sc, Math.max(1, st.pos) - 1);
-    seq = buildSequence(notes, st.pattern);
+    if (isTech()) {
+      seq = getTech(st.tech).seq.map((x) => ({ ...x, m: OPEN[x.s] + x.f }));
+      notes = [...new Map(seq.map((x) => [x.s + ':' + x.f, x])).values()];
+    } else {
+      notes = positionNotes(st.root, sc, Math.max(1, st.pos) - 1);
+      seq = buildSequence(notes, st.pattern);
+    }
     cur = -1;
     save();
     renderControls(); renderBoard(); renderTab(); renderTempo();
@@ -276,15 +294,16 @@ export function initScales({ store, toast, onPlay }) {
   function schedule() {
     // вкладка была свёрнута: не выпаливаем накопившиеся ноты разом
     if (play.next < ctx.currentTime - 0.2) play.next = ctx.currentTime + 0.05;
-    const npb = getPattern(st.pattern).npb;
+    const npb = npbNow();
     while (play.next < ctx.currentTime + 0.12) {
       const step = 60 / tempo().bpm / npb;
       const i = play.idx % seq.length;
-      if (st.sound === 'notes') playNote(seq[i].m, play.next);
-      if (play.beat % npb === 0) click(play.next, (play.beat / npb) % 4 === 0);
+      const len = seq[i].len || 1; // длинная нота занимает несколько долей сетки
+      if (st.sound === 'notes') playNote(seq[i].m, play.next, seq[i].k);
+      for (let q = 0; q < len; q++) if ((play.beat + q) % npb === 0) click(play.next + q * step, ((play.beat + q) / npb) % 4 === 0);
       play.vis.push({ t: play.next, i });
-      play.idx++; play.beat++;
-      play.next += step;
+      play.idx++; play.beat += len;
+      play.next += step * len;
     }
   }
   function frame() {
@@ -328,11 +347,11 @@ export function initScales({ store, toast, onPlay }) {
   };
   $('#sc-dirty').onclick = () => { setBpm(tempo().bpm - 5); toast(`Сбавили до ${tempo().bpm} bpm — сначала чистота`, 1600); };
   el.daily.querySelector('button').onclick = () => {
-    Object.assign(st, dailyPick());
+    Object.assign(st, dailyPick(), { mode: 'scale' });
     update();
     toast('Упражнение дня выбрано', 1200);
   };
 
   update();
-  return { stop, get playing() { return play.on; } };
+  return { stop, start: () => { if (!play.on) start(); }, set: (o) => { stop(); Object.assign(st, o === 'daily' ? { ...dailyPick(), mode: 'scale' } : o); update(); }, get playing() { return play.on; } };
 }

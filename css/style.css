@@ -492,3 +492,76 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
   .practice { padding: 10px 12px 8px; }
   .pr-note { font-size: 32px; }
 }
+
+/* ---------- Карта песни ---------- */
+.songmap { position: relative; display: flex; gap: 2px; height: 30px; margin: 0 0 8px; }
+.songmap button { flex: 1 1 0; min-width: 0; position: relative; overflow: hidden; border-radius: 6px; background: var(--s1); }
+.songmap button::before { content: ""; position: absolute; inset: 0; background: #6EC3F2; opacity: calc(var(--h) * .55); }
+.songmap .solo::before { background: var(--amber); opacity: calc(var(--h) * .8); }
+.songmap .rest::before { opacity: 0; }
+.songmap .now { box-shadow: inset 0 0 0 1.5px var(--text); }
+.songmap span { position: relative; display: block; padding: 0 5px; font-size: 11px; font-weight: 600; line-height: 30px; white-space: nowrap; overflow: hidden; text-align: left; color: var(--text); text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+.songmap > i { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); pointer-events: none; }
+.view-row { display: flex; gap: 8px; margin: 0 20px 12px; }
+.view-row .view-seg { flex: 1; margin: 0; }
+#role-btn { height: 48px; border-radius: 14px; max-width: 42%; }
+#role-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.no-song .view-row, .practicing .view-row, .practicing .songmap, .jamming .view-row, .jamming .songmap, .jamming .practice-btn, .jamming #btn-loop { display: none; }
+@media (max-height: 740px) { .view-row { margin-bottom: 8px; } .songmap { height: 26px; margin-bottom: 4px; } .songmap span { line-height: 26px; } }
+
+/* ---------- Разбор по фразам ---------- */
+.lesson { margin: 0 0 8px; padding: 12px; border-radius: 16px; background: var(--s1); }
+.ls-head { display: flex; align-items: center; gap: 12px; }
+.ls-head div { flex: 1; min-width: 0; }
+.ls-head div b { display: block; font-size: 17px; }
+.ls-head small { display: block; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ls-speed { font-size: 26px; font-weight: 800; color: var(--amber); font-variant-numeric: tabular-nums; }
+.ls-prog { height: 4px; margin: 10px 0; border-radius: 2px; background: var(--s2); overflow: hidden; }
+.ls-prog i { display: block; height: 100%; width: 0; background: var(--amber); transition: width .25s; }
+.ls-btns { display: flex; gap: 8px; }
+.ls-btns .chip { height: 46px; border-radius: 14px; }
+.ls-btns .chip:not(.on) { background: var(--s2); }
+.ls-btns .on { flex: 1; }
+.ls-btns :disabled { opacity: .35; }
+.lessoning .loop-bar { display: none; }
+.hardness { flex: none; width: 64px; height: 6px; border-radius: 3px; background: var(--s2); overflow: hidden; }
+.hardness i { display: block; height: 100%; width: var(--h); background: var(--amber); }
+
+/* ---------- Джем ---------- */
+.jam-board { display: none; }
+.jamming .jam-board { display: flex; flex-direction: column; position: absolute; inset: 0; z-index: 3; background: #17181B; padding: 14px 0 10px; }
+.jam-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 0 16px 10px; }
+.jam-now b { font-size: 34px; font-weight: 800; line-height: 1; color: var(--amber); }
+.jam-now span { font-size: 15px; font-weight: 600; }
+.jam-now small { width: 100%; color: var(--muted); font-size: 13px; }
+.jam-scroll { flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; display: flex; align-items: center; }
+.jam-scroll::-webkit-scrollbar { display: none; }
+.jam-scroll svg { display: block; flex: none; }
+.sb-note.tone circle { fill: #6EC3F2; stroke: #6EC3F2; }
+.sb-note.tone text { fill: var(--amber-ink); }
+.wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- Тренировка ---------- */
+.workout { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 20px; background: var(--amber-soft); border-top: 1px solid var(--line); }
+.workout div { flex: 1; min-width: 0; }
+.workout b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workout small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.workout .mini { background: none; }
+.workout-card { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 14px 16px; margin: 4px 0 12px; border-radius: 16px; background: var(--amber-soft); text-align: left; }
+.workout-card b, .workout-card small { display: block; }
+.workout-card small { margin-top: 3px; color: var(--muted); font-size: 13px; }
+.workout-card i { font-style: normal; color: var(--amber); font-size: 18px; }
+
+/* ---------- Списки, нет песни, техника ---------- */
+.lists { margin-bottom: 10px; }
+.note-box h4 { margin: 16px 0 4px; font-size: 14px; color: var(--text); }
+.note-box code { color: var(--text); font-size: 13px; }
+.note-box .chip { background: var(--s2); }
+.links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.links a { display: inline-flex; align-items: center; text-decoration: none; }
+.note-box > .chip { display: block; margin-top: 10px; }
+textarea.field { font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+.new-list { margin-top: 12px; background: var(--bg); }
+.sc-mode { margin: 14px 0 4px; }
+.sc-tip { padding: 12px 14px; border-radius: 14px; background: var(--s1); color: var(--text); }
+.tc u { display: block; height: 18px; line-height: 18px; text-align: center; font-size: 11px; font-weight: 700; text-decoration: none; color: var(--amber); }

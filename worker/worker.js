@@ -1,7 +1,8 @@
-// Cloudflare Worker: поиск и загрузка табов с GProTab.net (бесплатный тариф)
+// Cloudflare Worker: поиск и загрузка табов с GProTab.net и русского архива Gtp-Tabs.ru (бесплатный тариф)
 //   GET /search?q=metallica enter sandman&size=20 -> [{id,title,artist}]
 //   GET /versions?id=metallica/enter-sandman      -> [{id,title,artist,downloads,rating,votes,type,size}]
 //   GET /file?id=metallica/enter-sandman          -> файл Guitar Pro
+//   id из русского архива: ru:53/yuta/devochka
 // Браузер не может обратиться к сайту напрямую (CORS), поэтому нужен этот посредник.
 
 const SITE = 'https://gprotab.net';
@@ -16,9 +17,9 @@ const CORS = {
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), { status, headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', ...extra } });
 
-async function get(path) {
-  const res = await fetch(SITE + path, { headers: HEADERS, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': DAY, '400-599': 0 } } });
-  if (!res.ok) throw new Error(`GProTab ответил ${res.status}`);
+async function get(path, site = SITE) {
+  const res = await fetch(site + path, { headers: HEADERS, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': DAY, '400-599': 0 } } });
+  if (!res.ok) throw new Error(`Сайт с табами ответил ${res.status}`);
   return res;
 }
 const page = async (path) => (await get(path)).text();
@@ -111,13 +112,13 @@ const pick = (list, rest) => {
   const rank = (s) => { const t = norm(s.title).replace(/ /g, ''); return t === want ? 0 : t.replace(/\d+$/, '') === want ? 1 : t.startsWith(want) ? 2 : ` ${norm(s.title)} `.includes(` ${rest.join(' ')} `) ? 3 : 4; };
   return (list || []).filter((s) => { const t = norm(s.title).replace(/ /g, ''); return words.every((x) => t.includes(x)); }).sort((a, b) => rank(a) - rank(b));
 };
-async function search(raw) {
+async function searchMain(raw) {
   const q = norm(raw);
   if (!q) return [];
   const [own, songs] = await Promise.all([artistSongs(q), songSearch(q)]);
   if (own || songs.length) return uniq([...(own || []), ...songs]);
   // сайт ищет только по исполнителю или только по песне, поэтому «исполнитель песня» делим сами
-  const w = q.split(' ').slice(0, 7);
+  const w = q.split(' ').slice(0, 5); // у бесплатного воркера 50 запросов на поиск
   const splits = [];
   for (let k = 1; k < w.length; k++) splits.push([w.slice(0, k), w.slice(k)], [w.slice(k), w.slice(0, k)]);
   for (const [name, rest] of splits) {
@@ -132,28 +133,103 @@ async function search(raw) {
   return [];
 }
 
+/* ---------- русский архив Gtp-Tabs.ru ----------
+   robots.txt закрывает там поиск, поэтому идём как читатель: буква -> группа -> песня. Платные табы не трогаем. */
+const RU_SITE = 'https://www.gtp-tabs.ru';
+const LETTER = {};
+'abcdefghijklmnopqrstuvwxyz'.split('').forEach((c, i) => { LETTER[c] = i + 1; });
+'0123456789'.split('').forEach((c) => { LETTER[c] = 27; });
+'абвгдежзи'.split('').forEach((c, i) => { LETTER[c] = i + 28; });
+'клмнопрстуфхцчшщ'.split('').forEach((c, i) => { LETTER[c] = i + 37; });
+'ъыьэюяй'.split('').forEach((c) => { LETTER[c] = 53; });
+const ALIAS = { киш: 'король и шут', гроб: 'гражданская оборона', го: 'гражданская оборона', сплины: 'сплин', би2: 'би-2', агата: 'агата кристи', тгк: 'триагрутрика', иван: 'иван дорн' };
+const ruPage = async (path) => (await get(path, RU_SITE)).text();
+
+async function ruLetter(ch) { // [{ path: '53/yuta', name: 'Юта', n: 12 }]
+  if (!LETTER[ch]) return [];
+  const html = await ruPage(`/n/tabs/${LETTER[ch]}/`);
+  return [...html.matchAll(/<a\b[^>]*?href=["']\/n\/tabs\/(\d+\/[^"'\/]+)\.html["'][^>]*>([\s\S]*?)<\/a>/g)].map((m) => ({ path: m[1], name: text(m[2]) })).filter((a) => a.name);
+}
+async function ruSongs(a) {
+  const html = await ruPage(`/n/tabs/${a.path}.html`);
+  const out = new Map();
+  const re = new RegExp(`<h3[^>]*>\\s*<a\\b[^>]*?href=["']/n/tabs/${a.path}/([^"'/]+)\\.html["'][^>]*>([\\s\\S]*?)</a>(?=([\\s\\S]{0,400}))`, 'g');
+  for (const m of html.matchAll(re)) {
+    const size = (text(m[3]).match(/\(([\d.]+ ?[KM]b)\)/i) || [])[1] || '';
+    out.set(m[1], { id: `ru:${a.path}/${m[1]}`, title: text(m[2]).replace(/\s*\((\d+)\)$/, ' $1'), artist: a.name, size: size.toLowerCase() });
+  }
+  return [...out.values()];
+}
+async function searchRu(raw) {
+  const w = raw.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9-]+/g, ' ').trim().split(' ').slice(0, 7);
+  if (ALIAS[w[0]]) w.splice(0, 1, ...ALIAS[w[0]].split(' '));
+  const letters = new Map();
+  const near = (list, name) => { // точное имя, иначе опечатка
+    const want = tight(name);
+    const exact = list.find((a) => tight(a.name) === want);
+    if (exact || want.length < 5) return exact;
+    const best = list.map((a) => [distance(tight(a.name), want), a]).sort((x, y) => x[0] - y[0])[0];
+    return best && best[0] <= (want.length >= 8 ? 2 : 1) ? best[1] : null;
+  };
+  // «группа», «группа песня», потом «песня группа»; буква грузится один раз
+  const tries = [];
+  for (let k = w.length; k >= 1; k--) tries.push([w.slice(0, k), w.slice(k)]);
+  for (let k = 1; k < w.length; k++) tries.push([w.slice(k), w.slice(0, k)]);
+  for (const [name, rest] of tries) {
+    const ch = name[0] && name[0][0];
+    if (!ch) continue;
+    if (!letters.has(ch)) letters.set(ch, await ruLetter(ch));
+    const a = near(letters.get(ch), name.join(' '));
+    if (!a) continue;
+    const found = rest.length ? pick(await ruSongs(a), rest) : await ruSongs(a);
+    if (found.length) return found;
+  }
+  return [];
+}
+// оба каталога сразу; для русского запроса русский архив первым
+async function search(raw) {
+  const rus = /[а-яё]/i.test(raw);
+  let err = null;
+  const quiet = (p) => p.catch((e) => { err = e; return []; }); // один сайт лежит — ищем на другом
+  const [a, b] = await Promise.all([quiet(searchMain(raw)), quiet(searchRu(raw))]);
+  if (!a.length && !b.length && err) throw err;
+  return rus ? [...b, ...a] : [...a, ...b];
+}
+
 /* ---------- версии одной песни ---------- */
 const baseSlug = (s) => s.replace(/-\d+$/, '');
 async function info(id) {
-  const t = text((await page('/en/tabs/' + id)).replace(/<(script|style)[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, ' | ')).replace(/(\| )+/g, '| ');
+  const ru = id.startsWith('ru:');
+  const html = await (ru ? ruPage(`/n/tabs/${id.slice(3)}.html`) : page('/en/tabs/' + id));
+  const t = text(html.replace(/<(script|style)[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, ' | ')).replace(/(\| )+/g, '| ');
   const val = (label) => ((t.match(new RegExp(label + '[\\s|:·]*([^|]+)', 'i')) || [])[1] || '').trim();
+  const num = (s) => Number(s.replace(/\D/g, '')) || 0;
+  if (ru) return { downloads: num(val('Скачиваний:')), type: val('Формат:').split(' ')[0] };
   const rating = t.match(/Rating[\s|:]*([\d.]+)\s*\/\s*5[\s|\-–]*(\d+)?/i) || [];
-  return { downloads: Number(val('Times downloaded').replace(/\D/g, '')) || 0, type: val('Tab file type').split(' ')[0], size: (val('File size').match(/^~?[\d.]+ ?[km]b/i) || [''])[0], rating: Number(rating[1]) || 0, votes: Number(rating[2]) || 0 };
+  return { downloads: num(val('Times downloaded')), type: val('Tab file type').split(' ')[0], size: (val('File size').match(/^~?[\d.]+ ?[km]b/i) || [''])[0], rating: Number(rating[1]) || 0, votes: Number(rating[2]) || 0 };
 }
 async function versions(id) {
-  const [slug, song] = id.split('/');
-  const all = await songsOf(slug, slug);
-  const has = new Set(all.map((s) => s.id));
-  const base = has.has(`${slug}/${baseSlug(song)}`) ? baseSlug(song) : song; // «Song 2» — не вторая версия «Song»
-  const list = all.filter((s) => { const x = s.id.split('/')[1]; return x === base || baseSlug(x) === base; }).slice(0, 24);
-  const queue = list.slice();
+  const parts = id.replace(/^ru:/, '').split('/');
+  const song = parts.pop();
+  const slug = parts.join('/');
+  const all = id.startsWith('ru:') ? await ruSongs({ path: slug, name: '' }) : await songsOf(slug, slug);
+  const last = (s) => s.id.split('/').pop();
+  const has = new Set(all.map(last));
+  const base = has.has(baseSlug(song)) ? baseSlug(song) : song; // «Song 2» — не вторая версия «Song»
+  const queue = all.filter((s) => last(s) === base || baseSlug(last(s)) === base).slice(0, 24);
   const out = [];
   await Promise.all(Array.from({ length: 5 }, async () => {
     while (queue.length) { const s = queue.shift(); out.push({ ...s, ...(await info(s.id).catch(() => ({}))) }); }
   }));
   return out.sort((a, b) => (b.downloads || 0) - (a.downloads || 0) || byTitle(a, b));
 }
-const okId = (id) => /^[\w.%-]+\/[\w.%-]+$/.test(id) && !id.includes('..');
+async function file(id) {
+  if (!id.startsWith('ru:')) return get(`/en/tabs/${id}?download`);
+  const link = (await ruPage(`/n/tabs/${id.slice(3)}.html`)).match(/href=["'](\/n\/tabs\/download\/\d+\.html)["']/);
+  if (!link) throw new Error('Сайт с табами ответил 404');
+  return get(link[1], RU_SITE);
+}
+const okId = (id) => (/^[\w.%-]+\/[\w.%-]+$/.test(id) || /^ru:\d+\/[\w.%-]+\/[\w.%-]+$/.test(id)) && !id.includes('..');
 
 export default {
   async fetch(request) {
@@ -167,8 +243,8 @@ export default {
       if (url.pathname === '/file') {
         const id = url.searchParams.get('id') || '';
         if (!okId(id)) return json({ error: 'Нужен id вида исполнитель/песня' }, 400);
-        const res = await get(`/en/tabs/${id}?download`);
-        if (/text\/html/.test(res.headers.get('Content-Type') || '')) throw new Error('GProTab не отдал файл этой песни');
+        const res = await file(id);
+        if (/text\/html/.test(res.headers.get('Content-Type') || '')) throw new Error('Сайт с табами ответил 404');
         return new Response(res.body, { headers: { ...CORS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' } });
       }
       if (url.pathname === '/versions') {

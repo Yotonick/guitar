@@ -8,7 +8,7 @@
   <title>Гриф</title>
   <link rel="preload" href="fonts/inter-cyrillic-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic-700-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/style.css?v=4">
+  <link rel="stylesheet" href="css/style.css?v=5">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -86,10 +86,7 @@
           <svg viewBox="0 0 24 24" class="ic sm"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
           <input id="search-input" type="search" placeholder="Исполнитель или песня" autocomplete="off" enterkeyhint="search">
         </form>
-        <div class="seg small-seg" id="songs-seg">
-          <button data-tab="fav" class="on">Избранное</button>
-          <button data-tab="recent">Недавние</button>
-        </div>
+        <div class="chips lists" id="songs-seg"></div>
         <div id="songs-content"></div>
         <label class="file-btn">
           <input id="file-input" type="file" accept=".gp,.gp3,.gp4,.gp5,.gpx,.musicxml,.xml,.mxl,.tex" hidden>
@@ -107,9 +104,12 @@
         </div>
         <button id="btn-fav" class="icon-btn" aria-label="В избранное"><svg viewBox="0 0 24 24" class="ic"><path d="M12 20s-7-4.4-9.2-8.7C1.3 8.3 3.2 5 6.4 5c2 0 3.4 1.1 4.1 2.3h3C14.2 6.1 15.6 5 17.6 5c3.2 0 5.1 3.3 3.6 6.3C19 15.6 12 20 12 20z"/></svg></button>
       </header>
-      <div class="seg view-seg" id="view-seg" role="group" aria-label="Вид">
-        <button data-v="lane">Лента</button>
-        <button data-v="tabs">Табы</button>
+      <div class="view-row">
+        <div class="seg view-seg" id="view-seg" role="group" aria-label="Вид">
+          <button data-v="lane">Лента</button>
+          <button data-v="tabs">Табы</button>
+        </div>
+        <button id="role-btn" class="pill" aria-label="Сменить дорожку"><span>Ритм</span><svg viewBox="0 0 24 24" class="ic sm"><path d="M6 9l6 6 6-6"/></svg></button>
       </div>
       <div class="stage" id="stage">
         <div id="viewport" class="viewport">
@@ -121,6 +121,7 @@
           <div id="at"></div>
           <div id="loader" class="loader hidden"><div class="spin"></div><span id="loader-text">Загрузка…</span></div>
         </div>
+        <div id="jam-board" class="jam-board"></div>
         <div id="highway" class="highway hidden"><canvas aria-label="Гриф: ноты едут к линии удара. Веди пальцем, чтобы перемотать, нажми, чтобы играть или остановить"></canvas></div>
       </div>
       <div class="controls" id="controls">
@@ -145,6 +146,12 @@
             <button id="pr-close" class="chip pr-icon" aria-label="Выйти из режима">✕</button>
           </div>
         </div>
+        <div id="lesson" class="lesson hidden">
+          <div class="ls-head"><div><b id="ls-title"></b><small id="ls-sub"></small></div><b id="ls-speed" class="ls-speed"></b><button id="ls-close" class="mini" aria-label="Закончить разбор">✕</button></div>
+          <div id="ls-prog" class="ls-prog"><i></i></div>
+          <div class="ls-btns"><button id="ls-back" class="chip" aria-label="Прошлый шаг">‹</button><button id="ls-hard" class="chip">Сложно</button><button id="ls-ok" class="chip on">Чисто, дальше</button></div>
+        </div>
+        <div id="songmap" class="songmap hidden" role="group" aria-label="Карта песни: нажми на часть, чтобы повторять её"></div>
         <div id="loop-bar" class="loop-bar hidden">
           <span>Такты</span>
           <div><button id="loop-am" aria-label="Начало раньше">−</button><b id="loop-a">1</b><button id="loop-ap" aria-label="Начало позже">+</button></div>
@@ -167,19 +174,21 @@
         <div class="chips riff-chips">
           <button id="chip-vary" class="chip hidden">Вариация</button>
           <button id="chip-lead" class="chip hidden">Другое соло</button>
+          <button id="chip-jam" class="chip hidden">Стиль, тональность, темп</button>
           <button id="chip-dice" class="chip hidden">Ещё рифф</button>
         </div>
         <button id="btn-practice" class="practice-btn">
           <svg viewBox="0 0 24 24" class="ic"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
-          <span>Практика</span><small>Жди меня · Вместе · Тренер</small>
+          <span>Практика</span><small>Разбор · Тренер · Вместе</small>
         </button>
       </div>
     </section>
 
     <!-- РИФФ -->
     <section id="view-riff" class="view">
-      <header class="top"><h1>Рифф</h1>
-        <button id="btn-scales" class="pill sc-entry" aria-label="Тренажёр гамм"><svg viewBox="0 0 24 24" class="ic sm"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Тренажёр</button>
+      <header class="top"><h1>Рифф</h1><div class="top-actions">
+        <button id="btn-jam" class="pill sc-entry"><svg viewBox="0 0 24 24" class="ic sm"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg>Джем</button>
+        <button id="btn-scales" class="pill sc-entry" aria-label="Тренажёр гамм"><svg viewBox="0 0 24 24" class="ic sm"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Тренажёр</button></div>
       </header>
       <div class="scroll">
         <div id="riff-mode" class="seg riff-mode">
@@ -235,26 +244,33 @@
         <span class="sc-tag">Synyster mode</span>
       </header>
       <div class="scroll sc-scroll">
-        <div id="sc-daily" class="sc-daily">
+        <div id="sc-daily" class="sc-daily sc-only">
           <div><div class="sc-daily-h">Упражнение дня</div><div class="sc-daily-what"></div></div>
           <button class="chip on">Взять</button>
         </div>
 
+        <div id="sc-mode" class="seg sc-mode"><button data-v="scale">Гаммы</button><button data-v="tech">Техника</button></div>
+        <div class="tech-only"><div id="sc-tech"></div><p id="sc-tip" class="sc-desc sc-tip"></p></div>
         <div class="label">Строй</div>
         <div id="sc-tune" class="chips"></div>
-        <div class="label">Тональность</div>
-        <div id="sc-roots" class="chips"></div>
-        <div class="label">Гамма</div>
-        <div id="sc-scales" class="chips"></div>
-        <p id="sc-desc" class="sc-desc"></p>
+        <div class="sc-only">
+          <div class="label">Тональность</div>
+          <div id="sc-roots" class="chips"></div>
+          <div class="label">Гамма</div>
+          <div id="sc-scales" class="chips"></div>
+          <p id="sc-desc" class="sc-desc"></p>
 
-        <div class="label">Позиция</div>
-        <div id="sc-pos" class="seg sc-pos"></div>
+          <div class="label">Позиция</div>
+          <div id="sc-pos" class="seg sc-pos"></div>
+        </div>
         <div id="sc-board" class="sc-board"></div>
-        <div class="sc-legend"><span><i class="lg root"></i>тоника</span><span><i class="lg char"></i>характерная нота</span><span><i class="lg"></i>гамма</span></div>
+        <div class="sc-legend sc-only"><span><i class="lg root"></i>тоника</span><span><i class="lg char"></i>характерная нота</span><span><i class="lg"></i>гамма</span></div>
 
-        <div class="label">Секвенция</div>
-        <div id="sc-pats" class="seg"></div>
+        <div class="sc-only">
+          <div class="label">Секвенция</div>
+          <div id="sc-pats" class="seg"></div>
+        </div>
+        <div class="tech-only sc-legend"><span>h — удар пальцем</span><span>p — срыв</span><span>T — правая рука</span><span>b — бенд</span><span>↓↑ — медиатор</span></div>
         <div id="sc-tab" class="sc-tab"></div>
 
         <div class="sc-tempo">
@@ -279,6 +295,11 @@
       <div class="sc-bottom"><button id="sc-play" class="primary big">Играть</button></div>
     </section>
   </main>
+
+  <div id="workout" class="workout hidden">
+    <div><b id="wo-name"></b><small id="wo-sub"></small></div>
+    <button id="wo-next" class="chip on">Дальше</button><button id="wo-close" class="mini" aria-label="Закончить тренировку">✕</button>
+  </div>
 
   <nav id="tabbar">
     <button data-view="tuner" class="on"><svg viewBox="0 0 24 24" class="ic"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></svg><span>Тюнер</span></button>
@@ -305,15 +326,16 @@
 </div>
 <div id="practice-sheet" class="sheet drawer hidden" role="dialog" aria-label="Практика">
   <div class="grab"></div><h2>Практика</h2>
+  <button id="btn-lesson" class="mode"><b>Разбор по фразам</b><small>Делит соло или рифф на короткие куски и доводит до полного темпа</small></button>
+  <button id="chip-trainer" class="mode"><b>Тренер скорости</b><small>Цикл сам ускоряется, пока не дойдёт до темпа</small></button>
   <button id="chip-wait" class="mode"><b>Жди меня</b><small>Курсор стоит на ноте, пока не сыграешь её в микрофон</small></button>
   <button id="chip-together" class="mode"><b>Играй вместе</b><small>Песня идёт в темпе, твоя дорожка заглушена — точность и серия</small></button>
-  <button id="chip-trainer" class="mode"><b>Тренер скорости</b><small>Цикл сам ускоряется, пока не дойдёт до темпа</small></button>
   <button id="btn-history" class="mode"><b>История занятий</b><small></small></button>
   <div class="mixhint">С циклом — только выбранный кусок. Вход звука (микрофон или USB-процессор) и задержка — в «Ещё».</div>
 </div>
 <div id="toast" class="toast hidden" role="status"></div>
 
 <script src="vendor/alphatab/alphaTab.min.js"></script>
-<script type="module" src="js/app.js?v=4"></script>
+<script type="module" src="js/app.js?v=5"></script>
 </body>
 </html>

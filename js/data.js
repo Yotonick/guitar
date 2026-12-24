@@ -48,10 +48,19 @@ export async function fetchFile(id) {
   try { cache = await caches.open('guitar-songs-1'); } catch (e) {}
   const hit = cache && await cache.match(key);
   if (hit) return new Uint8Array(await hit.arrayBuffer());
+  if (isOwn(id)) throw new Error('Этого файла больше нет на устройстве. Добавь его ещё раз');
   const res = await apiFetch(`/file?id=${encodeURIComponent(id)}`);
   const data = new Uint8Array(await res.arrayBuffer());
   if (cache) cache.put(key, new Response(data.slice())).catch(() => {});
   return data;
+}
+
+// свои файлы и вставленные табы хранятся там же, где открытые песни
+export const isOwn = (id) => String(id).startsWith('own:');
+export async function saveOwn(title, artist, data, isTex) {
+  const id = `own:${isTex ? 't' : 'g'}${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
+  await (await caches.open('guitar-songs-1')).put('https://songs.local/' + encodeURIComponent(id), new Response(data));
+  return { id, title, artist };
 }
 
 export async function forgetFile(id) {
@@ -65,13 +74,16 @@ export async function fetchVersions(id) {
 }
 
 // «Duality 2», «Duality 3» — версии «Duality». «Song 2» остаётся собой: песни «Song» у группы нет.
+// «Кино» из русского архива и «Kino» с GProTab — одна группа
+const RU = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
+export const flat = (s) => String(s).toLowerCase().replace(/[а-яё]/g, (c) => RU[c]).replace(/^the /, '').replace(/[^a-z0-9]/g, '');
 export function groupVersions(list) {
-  const titles = new Set(list.map((s) => s.artist + '|' + s.title.toLowerCase()));
+  const titles = new Set(list.map((s) => flat(s.artist) + '|' + flat(s.title)));
   const groups = new Map();
   for (const s of list) {
     const cut = s.title.replace(/\s+\d+$/, '');
-    const base = titles.has(s.artist + '|' + cut.toLowerCase()) ? cut : s.title;
-    const k = s.artist + '|' + base.toLowerCase();
+    const base = titles.has(flat(s.artist) + '|' + flat(cut)) ? cut : s.title;
+    const k = flat(s.artist) + '|' + flat(base);
     if (!groups.has(k)) groups.set(k, { key: k, title: base, artist: s.artist, versions: [] });
     groups.get(k).versions.push(s);
   }
