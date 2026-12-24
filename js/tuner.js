@@ -2,7 +2,8 @@
 // Порог тишины подстраивается под шум комнаты: тихая гитара в микрофон телефона тоже ловится.
 export class PitchDetector {
   // onFrame(buf, sampleRate) — вместо onPitch, если нужен сам звук (режим «Жди меня»)
-  constructor({ onPitch, onSilence, onFrame, interval }) {
+  constructor({ onPitch, onSilence, onFrame, interval, minHz }) {
+    this.minHz = minHz || (() => 50); // самая низкая нота, которую ждём (бас и 8 струн — ниже 50 Гц)
     this.interval = interval || 50;
     this.onPitch = onPitch;
     this.onSilence = onSilence;
@@ -15,7 +16,12 @@ export class PitchDetector {
 
   // deviceId — выбранный вход (микрофон, USB-процессор, звуковая карта); если его нет, берётся вход по умолчанию
   async start(deviceId) {
-    if (this.running) return;
+    if (this.running || this.starting) return;
+    this.starting = true;
+    try { await this.open(deviceId); } finally { this.starting = false; }
+  }
+
+  async open(deviceId) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('no-mic-api');
     }
@@ -32,7 +38,7 @@ export class PitchDetector {
     const src = this.ctx.createMediaStreamSource(this.stream);
     // срез гула ниже 45 Гц и шипения выше ~1,5 кГц: YIN меньше путается в гармониках и шуме
     const hp = this.ctx.createBiquadFilter();
-    hp.type = 'highpass'; hp.frequency.value = 45; hp.Q.value = 0.7;
+    hp.type = 'highpass'; hp.frequency.value = Math.min(45, this.minHz() * 0.8); hp.Q.value = 0.7;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = 1500; lp.Q.value = 0.7;
     this.analyser = this.ctx.createAnalyser();
@@ -40,7 +46,7 @@ export class PitchDetector {
     this.analyser.smoothingTimeConstant = 0;
     src.connect(hp); hp.connect(lp); lp.connect(this.analyser);
     this.buf = new Float32Array(this.analyser.fftSize);
-    this.detect = makeDetector(this.ctx.sampleRate);
+    this.detect = makeDetector(this.ctx.sampleRate, this.minHz);
     this.running = true;
     this.timer = setInterval(() => this.tick(), this.interval);
   }
@@ -73,7 +79,7 @@ export async function listInputs() {
 }
 
 // Детектор с плавающим порогом тишины: следит за уровнем шума и ловит всё, что заметно громче него
-export function makeDetector(sampleRate) {
+export function makeDetector(sampleRate, minHz = () => 50) {
   const diff = new Float32Array(2048);
   let floor = 0.002; // оценка шума комнаты
   return (x) => {
@@ -84,17 +90,17 @@ export function makeDetector(sampleRate) {
     floor = rms < floor ? floor * 0.7 + rms * 0.3 : floor * 0.995 + rms * 0.005;
     const gate = Math.max(0.0003, floor * 1.5);
     if (rms < gate) return null;
-    const res = yin(x, sampleRate, diff);
+    const res = yin(x, sampleRate, diff, minHz());
     if (!res || res.clarity < 0.72) return null;
     res.rms = rms;
     return res;
   };
 }
 
-// YIN (de Cheveigné & Kawahara), частоты 50..1200 Гц
-export function yin(x, sampleRate, diff) {
+// YIN (de Cheveigné & Kawahara), частоты minHz..1200 Гц
+export function yin(x, sampleRate, diff, minHz = 50) {
   const W = 2048;
-  const tauMax = Math.min(W - 1, Math.floor(sampleRate / 50), x.length - W - 1);
+  const tauMax = Math.min(W - 1, Math.floor(sampleRate / minHz), x.length - W - 1);
   const tauMin = Math.max(2, Math.floor(sampleRate / 1200));
   const d = diff || new Float32Array(W);
   // функция разности

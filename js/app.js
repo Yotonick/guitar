@@ -7,8 +7,11 @@ import { STYLES, parseStyleQuery, trainModel, generateRiff as aiRiff, varyRiff, 
 import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
 import { repairTex } from './texfix.js';
 import { installAmpHook, setAmp, AMP, loadAmpPrefs, saveAmpPrefs } from './amp.js';
-import { initScales } from './scales.js?v=2';
-import { store, getApiBase, setApiBase, searchSongs, fetchTab, fetchFile, findSame, isOldId, favorites, history } from './data.js';
+import { initScales } from './scales.js';
+import { store, getApiBase, setApiBase, searchSongs, fetchTab, fetchFile, forgetFile, fetchVersions, groupVersions, errText, findSame, isOldId, favorites, history } from './data.js';
+import { createSounds, SOUND_SETS } from './sounds.js';
+import { keepAwake } from './wake.js';
+import { addSeconds, addResult, results, week, streak } from './progress.js';
 
 installAmpHook(); window.__AMP = AMP; window.__setAmp = setAmp;
 
@@ -44,6 +47,7 @@ function toast(msg, ms = 2600) {
 
 function openSheet(title, build) {
   closeDrawers(true);
+  $('#toast').classList.add('hidden'); // не закрывать кнопки шторки
   $('#sheet-title').textContent = title;
   const body = $('#sheet-body');
   body.innerHTML = '';
@@ -55,11 +59,33 @@ function closeSheet() {
   $('#sheet').classList.add('hidden');
   $('#sheet-bg').classList.add('hidden');
 }
+// потянуть шторку вниз за шапку — закрыть
+$$('.sheet').forEach((sh) => {
+  let y0 = null;
+  sh.addEventListener('pointerdown', (e) => { y0 = e.target.closest('.grab, h2') ? e.clientY : null; });
+  sh.addEventListener('pointermove', (e) => { if (y0 != null) sh.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; });
+  const end = (e) => {
+    if (y0 == null) return;
+    const far = e.clientY - y0 > 70;
+    y0 = null; sh.style.transform = '';
+    if (far) { closeSheet(); closeDrawers(); }
+  };
+  sh.addEventListener('pointerup', end);
+  sh.addEventListener('pointercancel', () => { y0 = null; sh.style.transform = ''; });
+});
+// кнопка «Назад» в шапке Telegram закрывает шторку или тренажёр
+if (tg && tg.BackButton) {
+  const shown = () => !$('#sheet-bg').classList.contains('hidden') || currentView === 'scales';
+  new MutationObserver(() => (shown() ? tg.BackButton.show() : tg.BackButton.hide()))
+    .observe($('#app').parentElement, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  tg.BackButton.onClick(() => { if (!$('#sheet-bg').classList.contains('hidden')) { closeSheet(); closeDrawers(); } else if (currentView === 'scales') showView('riff'); });
+}
 $('#sheet-bg').addEventListener('click', () => { closeSheet(); closeDrawers(); });
 
 /* Шторки «Ещё» и «Практика»: статичные, внутри кнопки с обычными обработчиками */
 function openDrawer(id) {
   closeDrawers(true);
+  $('#toast').classList.add('hidden');
   $(id).classList.remove('hidden');
   $('#sheet-bg').classList.remove('hidden');
 }
@@ -74,6 +100,9 @@ let scales = null; // тренажёр гамм, создаётся при пе�
 function showView(name) {
   if (currentView === 'tuner' && name !== 'tuner') stopListening();
   if (currentView === 'scales' && name !== 'scales' && scales) scales.stop();
+  // режимы с микрофоном живут только в плеере, а песня не должна звучать поверх тюнера и тренажёра
+  if (currentView === 'player' && name !== 'player') { stopPractice(); stopTogether(); }
+  if ((name === 'tuner' || name === 'scales') && api && api.playerState === 1) api.pause();
   currentView = name;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
   const tab = name === 'scales' ? 'riff' : name; // тренажёр живёт внутри «Рифф»
@@ -84,7 +113,7 @@ $$('#tabbar button').forEach((b) => b.addEventListener('click', () => showView(b
 
 /* ---------- Тренажёр гамм (Synyster mode) ---------- */
 $('#btn-scales').onclick = () => {
-  if (!scales) scales = initScales({ store, toast });
+  if (!scales) scales = initScales({ store, toast, onPlay: (on) => keepAwake('scales', on) });
   showView('scales');
 };
 $('#sc-back').onclick = () => showView('riff');
@@ -103,7 +132,7 @@ function pickTuning({ title, current, includeAuto, includeCustom, onPick }) {
       body.append(b);
     };
     if (includeAuto) add('auto', 'Как в жанре', '');
-    TUNINGS.forEach((t) => add(t.id, t.name, [...t.notes].map(noteName).join(' ')));
+    TUNINGS.filter((t) => !(includeAuto && t.tunerOnly)).forEach((t) => add(t.id, t.name, [...t.notes].map(noteName).join(' ')));
     if (includeCustom) add('custom', 'Свой строй…', '');
   });
 }
@@ -234,13 +263,14 @@ function editCustomTuning() {
     const seg = document.createElement('div');
     seg.className = 'chipgroup';
     seg.style.marginBottom = '12px';
-    [6, 7].forEach((n) => {
+    [4, 5, 6, 7, 8].forEach((n) => {
       const b = document.createElement('button');
-      b.textContent = n + ' струн';
+      b.textContent = n;
+      b.setAttribute('aria-label', n + ' струн');
       if (work.length === n) b.className = 'on';
       b.onclick = () => {
-        if (n === 7 && work.length === 6) work = [work[0] - 5, ...work];
-        if (n === 6 && work.length === 7) work = work.slice(1);
+        while (work.length < n) work = [work[0] - 5, ...work]; // добавляем и убираем низкие струны
+        work = work.slice(work.length - n);
         draw(body);
       };
       seg.append(b);
@@ -253,7 +283,7 @@ function editCustomTuning() {
       NOTE_NAMES.forEach((n, k) => nSel.add(new Option(n, k)));
       nSel.value = ((m % 12) + 12) % 12;
       const oSel = document.createElement('select');
-      for (let o = 0; o <= 6; o++) oSel.add(new Option(o, o));
+      for (let o = -1; o <= 6; o++) oSel.add(new Option(o, o));
       oSel.value = noteOctave(m);
       const upd = () => (work[i] = (Number(oSel.value) + 1) * 12 + Number(nSel.value));
       nSel.onchange = upd;
@@ -358,7 +388,8 @@ function onSilence() {
   }
 }
 
-const detector = new PitchDetector({ onPitch, onSilence });
+// ждём ноты чуть ниже самой толстой струны: у баса и 8 струн это 30–45 Гц
+const detector = new PitchDetector({ onPitch, onSilence, minHz: () => Math.max(26, Math.min(50, midiToFreq(tuner.mode === 'chromatic' ? 23 : Math.min(...tunerNotes())) * 0.85)) });
 
 let rafOn = false;
 function animateNeedle() {
@@ -380,7 +411,9 @@ async function startListening() {
     toast('Нет доступа к микрофону. Разрешите его в настройках браузера или Telegram', 4500);
     return;
   }
+  if (currentView !== 'tuner') return detector.stop(); // пока спрашивали микрофон, ушли с тюнера
   tuner.listening = true;
+  keepAwake('tuner', true);
   tuner.lastSignal = 0;
   const b = $('#btn-listen');
   b.textContent = 'Хватит слушать';
@@ -391,6 +424,7 @@ function stopListening() {
   if (!tuner.listening) return;
   detector.stop();
   tuner.listening = false;
+  keepAwake('tuner', false);
   const b = $('#btn-listen');
   b.textContent = 'Слушать';
   b.classList.remove('on');
@@ -409,13 +443,63 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopL
 renderStrings();
 
 /* ================= ПЕСНИ ================= */
+const verPref = () => store.get('verPref', {}); // какую версию песни выбрал пользователь
+// song — одна песня или группа версий ({ key, title, artist, versions })
 function songRow(song, extra) {
+  const row = document.createElement('div');
+  row.className = 'song-row';
+  const letter = (song.artist || song.title || '?').trim().charAt(0).toUpperCase();
   const b = document.createElement('button');
   b.className = 'song';
-  const letter = (song.artist || song.title || '?').trim().charAt(0).toUpperCase();
-  b.innerHTML = `<span class="mono">${esc(letter)}</span><div class="meta"><div class="t">${esc(song.title)}</div><div class="a">${esc(song.artist || '')}${extra ? ' · ' + esc(extra) : ''}</div></div><span class="go">›</span>`;
-  b.onclick = () => openSong(song);
-  return b;
+  b.innerHTML = `<span class="mono">${esc(letter)}</span><div class="meta"><div class="t">${esc(song.title)}</div><div class="a">${esc(song.artist || '')}${extra ? ' · ' + esc(extra) : ''}</div></div>`;
+  const list = song.versions || [];
+  const best = () => list.find((v) => v.id === verPref()[song.key]) || list[0];
+  b.onclick = () => openSong(song.versions ? { ...best(), title: song.title } : song);
+  row.append(b);
+  if (list.length > 1) {
+    const v = document.createElement('button');
+    v.className = 'ver';
+    v.textContent = list.length + ' ' + plural(list.length, 'версия', 'версии', 'версий');
+    v.onclick = () => openVersions(song.title, song.artist, list, best().id);
+    row.append(v);
+  } else b.insertAdjacentHTML('beforeend', '<span class="go">›</span>');
+  return row;
+}
+const plural = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? few : many);
+
+// Версии одной песни: рейтинг и скачивания подгружаются отдельно, самые популярные сверху
+async function openVersions(title, artist, list, curId) {
+  let box;
+  openSheet(title, (body) => {
+    body.innerHTML = '<div class="mixhint" id="ver-hint">Смотрю, какие версии лучше…</div>';
+    box = document.createElement('div');
+    body.append(box);
+  });
+  const draw = (items) => {
+    box.innerHTML = '';
+    const top = items.length > 1 && items[0].downloads ? items[0].id : null;
+    items.forEach((s) => {
+      const b = document.createElement('button');
+      b.className = 'opt' + (s.id === curId ? ' on' : '');
+      const facts = [s.downloads ? `${s.downloads.toLocaleString('ru-RU')} ${plural(s.downloads, 'скачивание', 'скачивания', 'скачиваний')}` : '', s.size ? s.size.replace('~', '').replace('kb', 'КБ') : '', (s.type || '').toUpperCase()].filter(Boolean).join(' · ');
+      b.innerHTML = `<span>${esc(s.title)}${s.id === top ? ' <em>популярная</em>' : ''}<br><small>${esc(facts || 'без статистики')}</small></span><small>${s.rating ? `★ ${s.rating}${s.votes ? ` (${s.votes})` : ''}` : ''}</small>`;
+      b.onclick = () => {
+        store.set('verPref', { ...verPref(), [artist + '|' + title.toLowerCase()]: s.id });
+        closeSheet();
+        openSong({ ...s, title });
+      };
+      box.append(b);
+    });
+  };
+  if (list) draw(list);
+  try {
+    const full = await fetchVersions(curId);
+    if (!box.isConnected) return;
+    if (full.length) draw(full);
+    $('#ver-hint').textContent = full.length > 1 ? 'Чем больше скачиваний и файл, тем полнее обычно таб.' : full.length ? 'Других версий нет.' : '';
+  } catch (e) {
+    if (box.isConnected) $('#ver-hint').textContent = 'Рейтинг не загрузился: ' + errText(e);
+  }
 }
 
 function noApiBox() {
@@ -431,24 +515,22 @@ function noApiBox() {
   return d;
 }
 
-function section(title, list) {
-  const frag = document.createDocumentFragment();
-  if (!list.length) return frag;
-  const l = document.createElement('div');
-  l.className = 'label';
-  l.textContent = title;
-  frag.append(l);
-  list.forEach((s) => frag.append(songRow(s)));
-  return frag;
-}
-
 let songsTab = 'fav';
+let songsReq = 0; // ответ на старый поиск не должен затирать новый
 function renderSongs() {
   if ($('#search-input').value.trim()) return;
+  songsReq++;
   $('#songs-seg').classList.remove('hidden');
   const box = $('#songs-content');
   box.innerHTML = '';
   if (!getApiBase()) box.append(noApiBox());
+  const recent = store.get('searches', []);
+  if (recent.length) {
+    const c = document.createElement('div');
+    c.className = 'chips recent';
+    recent.forEach((q) => { const b = document.createElement('button'); b.className = 'chip'; b.textContent = q; b.onclick = () => { $('#search-input').value = q; runSearch(); }; c.append(b); });
+    box.append(c);
+  }
   const list = songsTab === 'fav' ? favorites.list() : history.list().slice(0, 30);
   if (!list.length) {
     const e = document.createElement('div');
@@ -464,24 +546,32 @@ $$('#songs-seg button').forEach((b) => b.addEventListener('click', () => {
   renderSongs();
 }));
 
-$('#search-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
+$('#search-form').addEventListener('submit', (e) => { e.preventDefault(); runSearch(); });
+async function runSearch() {
   const q = $('#search-input').value.trim();
   $('#search-input').blur();
   const box = $('#songs-content');
   if (!q) return renderSongs();
   if (!getApiBase()) { box.innerHTML = ''; box.append(noApiBox()); return; }
   $('#songs-seg').classList.add('hidden');
+  const req = ++songsReq;
   box.innerHTML = '<div class="spinner-line">Ищу…</div>';
   try {
     const res = await searchSongs(q);
+    if (req !== songsReq) return;
     box.innerHTML = '';
-    if (!res.length) box.innerHTML = '<div class="spinner-line">Ничего не нашлось</div>';
-    res.forEach((s) => box.append(songRow(s, (s.tracks || []).slice(0, 3).join(', '))));
+    if (!res.length) { box.innerHTML = `<div class="note-box"><b>Ничего не нашлось.</b><br>Попробуй только группу или только песню. Русские названия можно писать как есть.</div>`; return; }
+    store.set('searches', [q, ...store.get('searches', []).filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 6));
+    const groups = groupVersions(res);
+    // искали группу — сначала известные песни (у них больше версий), иначе порядок поиска
+    if (groups.length > 12 && !q.toLowerCase().includes(groups[0].title.toLowerCase()) && groups.every((g) => g.artist === groups[0].artist)) groups.sort((a, b) => b.versions.length - a.versions.length);
+    groups.forEach((g) => box.append(songRow(g)));
   } catch (err) {
-    box.innerHTML = `<div class="note-box"><b>Не получилось найти.</b><br>${esc(err.message)}<br>Проверьте адрес воркера в настройках.</div>`;
+    if (req !== songsReq) return;
+    box.innerHTML = `<div class="note-box"><b>Не получилось найти.</b><br>${esc(errText(err))}<button class="primary">Повторить</button></div>`;
+    $('button', box).onclick = runSearch;
   }
-});
+}
 $('#search-input').addEventListener('input', (e) => { if (!e.target.value) renderSongs(); });
 
 function openSettings() {
@@ -501,22 +591,31 @@ $('#file-input').addEventListener('change', async (e) => {
   e.target.value = '';
   if (!f) return;
   const name = f.name.replace(/\.[^.]+$/, '');
+  openReq++;
   if (/\.tex$/i.test(f.name)) return loadTex(await f.text(), { title: name, artist: 'Файл alphaTex' });
   loadScore(new Uint8Array(await f.arrayBuffer()), { id: null, title: name, artist: 'Свой файл' });
 });
 
+let openReq = 0; // нажали две песни подряд — откроется последняя
 async function openSong(song) {
+  if (song.riffId) return openSavedRiff(song.riffId);
+  const req = ++openReq;
+  const from = currentView;
   showView('player');
   ensureApi();
-  showLoader('Загружаю табулатуру…');
+  if (api && api.playerState === 1) api.pause();
+  showLoader(`Загружаю «${song.title}»…`);
   try {
     const src = isOldId(song.id) ? await findSame(song) : song;
     const data = await fetchFile(src.id);
-    history.add(song);
-    loadScore(data, song);
+    if (req !== openReq) return;
+    if (loadScore(data, { ...song, srcId: src.id })) history.add(song);
+    else forgetFile(src.id);
   } catch (err) {
+    if (req !== openReq) return;
     hideLoader();
-    toast(err.message === 'NO_API' ? 'Сначала укажите адрес воркера в настройках' : 'Не удалось загрузить: ' + err.message, 4500);
+    if (currentView === 'player' && from !== 'player') showView(from);
+    toast(errText(err), 4500);
   }
 }
 
@@ -532,7 +631,6 @@ let viewMode = 'tab';
 let muted = new Set();
 let soloed = new Set();
 let lastRiff = null;
-let pick = { active: false, first: null };
 
 const abs = (p) => new URL(p, location.href).href;
 function paintRange(el) {
@@ -542,15 +640,26 @@ function paintRange(el) {
 document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('input.filled')) paintRange(e.target); });
 
 /* --- звуки и микшер --- */
-const SOUNDFONTS = {
-  // живой Fender (сырой — в усилитель, чистый — запечённый), живой бас Yamaha и барабаны MuldjordKit поверх MuseScore
-  amp: { name: 'Гитара + усилитель', file: 'vendor/alphatab/soundfont/MuseScore_General_Lite.sf3', overlay: ['vendor/alphatab/soundfont/EGuitar_Live.sf3', 'vendor/alphatab/soundfont/Bass_Live.sf3', 'vendor/alphatab/soundfont/Drums_Live.sf3?v=2'], amp: true },
-  muse: { name: 'MuseScore General', file: 'vendor/alphatab/soundfont/MuseScore_General_Lite.sf3' },
-  gu: { name: 'GeneralUser GS', file: 'vendor/alphatab/soundfont/GeneralUser-GS.sf2' },
-};
-let overlayApplied = 0; // сколько дополнительных наборов уже подгружено
 let sfId = 'amp';
-try { const v = localStorage.getItem('sfv3'); if (v && SOUNDFONTS[v]) sfId = v; } catch (e) {}
+try { const v = localStorage.getItem('sfv3'); if (v && SOUND_SETS[v]) sfId = v; } catch (e) {}
+let sounds = null;
+function onSounds({ ready, progress, error }) {
+  playerReady = !!ready;
+  const b = $('#btn-play');
+  b.disabled = !ready && !error;
+  b.classList.toggle('loading', !ready && !error);
+  b.classList.toggle('failed', !!error);
+  if (!ready && !error) {
+    b.style.setProperty('--load', Math.round((progress || 0) * 100) + '%');
+    b.innerHTML = `<span>${Math.round((progress || 0) * 100)}%</span>`;
+    b.setAttribute('aria-label', 'Загружаю звуки');
+  } else {
+    b.innerHTML = error ? RETRY_SVG : api.playerState === 1 ? PAUSE_SVG : PLAY_SVG;
+    b.setAttribute('aria-label', error ? 'Повторить загрузку звуков' : 'Играть');
+  }
+  if (error) toast('Звуки не загрузились. ' + errText(error), 4500);
+  if (ready) { updateRouting(); applyMix(); }
+}
 let mixMode = 'focus'; // focus | equal | minus
 try { const v = localStorage.getItem('mixMode'); if (['focus', 'equal', 'minus'].includes(v)) mixMode = v; } catch (e) {}
 let userVol = new Map(); // индекс дорожки -> 0..1 (ручная правка)
@@ -583,23 +692,20 @@ function routeScore(score) {
   score.tracks.forEach((t) => { t.playbackInfo.balance = AMP.installed ? (isAmpTrack(t) ? 0 : 16) : 8; });
 }
 function setSoundfont(id) {
-  if (!SOUNDFONTS[id] || id === sfId || !api) return;
+  if (!SOUND_SETS[id] || id === sfId || !api) return;
   sfId = id;
   try { localStorage.setItem('sfv3', id); } catch (e) {}
-  playerReady = false;
-  overlayApplied = 0;
-  $('#btn-play').disabled = true;
-  toast('Загружаю звук: ' + SOUNDFONTS[id].name + '…', 4000);
-  api.loadSoundFont(abs(SOUNDFONTS[id].file), false);
+  api.pause();
+  if (curScore) sounds.need(sfId, curScore, true);
 }
 const PLAY_SVG = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
 const PAUSE_SVG = '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+const RETRY_SVG = '<svg viewBox="0 0 24 24"><path d="M12 5V2L7 6.5 12 11V8a5 5 0 1 1-5 5H4a8 8 0 1 0 8-8z"/></svg>';
 $('#btn-play').innerHTML = PLAY_SVG;
 
 function showLoader(text) {
   $('#loader-text').textContent = text || 'Загрузка…';
   $('#loader').classList.remove('hidden');
-  $('#empty-player').classList.add('hidden');
 }
 function hideLoader() { $('#loader').classList.add('hidden'); }
 
@@ -626,7 +732,6 @@ function ensureApi() {
       enablePlayer: true,
       enableCursor: true,
       enableAnimatedBeatCursor: true,
-      soundFont: abs(SOUNDFONTS[sfId].file),
       scrollElement: $('#viewport'),
       scrollOffsetY: -40,
     },
@@ -637,10 +742,12 @@ function ensureApi() {
     console.error('alphaTab', e, e && (e.inner || e.cause));
     const inner = e && (e.inner || e.cause);
     const why = inner && inner.semanticDiagnostics ? ['lexerDiagnostics', 'parserDiagnostics', 'semanticDiagnostics'].flatMap((k) => (inner[k] && inner[k].items) || []).map((d) => d.message)[0] : '';
-    toast('Ошибка: ' + (e && e.message ? e.message : e) + (why ? ' — ' + why : ''), 6000);
+    toast(curSong && curSong.srcId ? 'Этот таб не открылся: файл повреждён. Попробуй другую версию' : 'Не удалось прочитать файл' + (why ? ' — ' + why : ''), 5000);
   });
   api.scoreLoaded.on((score) => {
     curScore = score;
+    $('#view-player').classList.remove('no-song');
+    sounds.need(sfId, score);
     muted = new Set();
     soloed = new Set();
     userVol = new Map();
@@ -664,22 +771,10 @@ function ensureApi() {
     }, 0);
   });
   api.renderFinished.on(() => hideLoader());
-  api.soundFontLoad.on((e) => {
-    if (!playerReady && e.total && e.loaded === 0) toast('Загружаю звуки гитары…');
-  });
-  api.playerReady.on(() => {
-    // дополнительные наборы (живая гитара, живые барабаны) — добавляем поверх основного, каждый один раз;
-    // у них разные инструменты, поэтому порядок загрузки неважен
-    const ov = [].concat(SOUNDFONTS[sfId].overlay || []);
-    while (overlayApplied < ov.length) api.loadSoundFont(abs(ov[overlayApplied++]), true);
-    playerReady = true;
-    $('#btn-play').disabled = false;
-    updateRouting();
-    applyMix();
-    toast('Звуки готовы — можно играть', 1800);
-  });
+  sounds = createSounds(api, onSounds);
   api.playerStateChanged.on((e) => {
-    $('#btn-play').innerHTML = e.state === 1 ? PAUSE_SVG : PLAY_SVG;
+    if (playerReady) $('#btn-play').innerHTML = e.state === 1 ? PAUSE_SVG : PLAY_SVG;
+    keepAwake('play', e.state === 1);
     hw.position(api.tickPosition, hwTempo, e.state === 1, false);
   });
   api.playerPositionChanged.on((e) => {
@@ -692,7 +787,8 @@ function ensureApi() {
     if (renderedTrack) hw.setTrack(renderedTrack);
     hw.position(e.currentTick, hwTempo, api.playerState === 1, e.isSeek, e.originalTempo);
   });
-  api.beatMouseUp.on((beat) => { if (beat && pick.active) onPickBar(beat); });
+  // после нажатия alphaTab сам сбрасывает выделение, поэтому цикл ставим следом
+  api.beatMouseUp.on((beat) => { if (beat && loop.on) setTimeout(() => (loop.edit ? pickLoopBar(beat.voice.bar.masterBar.index) : applyLoop()), 0); });
   if (api.playerFinished) api.playerFinished.on(() => {
     if (!together.on) return;
     if (together.open) { judge(together.open, false); together.open = null; }
@@ -706,8 +802,10 @@ function ensureApi() {
 function loadScore(data, meta, alreadyInPlayer) {
   stopPractice();
   stopTogether();
-  if (!alreadyInPlayer) showView('player');
-  if (!ensureApi()) return;
+  if (!alreadyInPlayer) openReq++;
+  showView('player');
+  if (!ensureApi()) return false;
+  const prevSong = curSong;
   curSong = meta;
   lastRiff = meta.riff || null;
   $('#chip-dice').classList.toggle('hidden', !lastRiff);
@@ -716,9 +814,13 @@ function loadScore(data, meta, alreadyInPlayer) {
   clearLoop();
   showLoader('Рисую табы…');
   $('#seek').value = 0;
+  const before = curScore;
   const ok = api.load(data);
-  if (ok === false) { hideLoader(); toast('Не удалось прочитать файл', 4000); }
+  if (ok === false) { hideLoader(); toast(curSong.srcId ? 'Этот таб не открылся. Попробуй другую версию' : 'Не удалось прочитать файл. Нужен Guitar Pro или MusicXML', 4500); }
+  const read = ok !== false && curScore !== before; // alphaTab разбирает файл сразу: новый curScore = файл читается
+  if (!read && prevSong) curSong = prevSong; // на экране осталась прежняя песня
   updateFav();
+  return read;
 }
 
 function loadTex(tex, meta) {
@@ -744,12 +846,20 @@ function loadTex(tex, meta) {
   updateFav();
 }
 
+// В файлах из каталога в названии бывает «untitled» или реклама. Верим файлу, только если это та же песня
+// (тогда там красивее: «A.D.I.D.A.S.» вместо «A d i d a s»).
+function songTitle(inFile) {
+  const flat = (x) => String(x || '').toLowerCase().replace(/[^a-zа-яё0-9]/g, '');
+  const own = curSong.title;
+  if (!curSong.srcId) return /^(untitled|no title)?$/i.test((inFile || '').trim()) ? own : inFile;
+  return inFile && flat(inFile) === flat(own) ? inFile : own;
+}
 function updateHeader() {
   if (!curSong) return;
   const s = curScore;
-  $('#song-title').textContent = (s && s.title) || curSong.title || 'Без названия';
+  $('#song-title').textContent = songTitle(s && s.title) || 'Без названия';
   const parts = [];
-  const artist = (s && s.artist) || curSong.artist;
+  const artist = curSong.srcId ? curSong.artist : (s && s.artist) || curSong.artist;
   if (artist) parts.push(artist);
   if (s && s.tempo) parts.push(Math.round(s.tempo) + ' BPM');
   const st = renderedTrack && renderedTrack.staves[0] && renderedTrack.staves[0].stringTuning.tunings;
@@ -757,19 +867,37 @@ function updateHeader() {
   $('#song-sub').textContent = parts.join(' · ');
 }
 
+const curRiffId = () => curSong && curSong.riffSaved;
 function updateFav() {
-  const on = curSong && curSong.id && favorites.has(curSong.id);
+  const on = curSong && (curRiffId() ? riffs().some((r) => r.id === curRiffId() && r.fav) : curSong.id && favorites.has(curSong.id));
   $('#btn-fav').classList.toggle('on', !!on);
-  $('#btn-fav').style.visibility = curSong && curSong.id ? 'visible' : 'hidden';
+  $('#btn-fav').style.visibility = curSong && (curSong.id || curRiffId()) ? 'visible' : 'hidden';
+  $('#btn-versions').classList.toggle('hidden', !(curSong && curSong.srcId));
 }
 $('#btn-fav').onclick = () => {
-  if (!curSong || !curSong.id) return;
-  const added = favorites.toggle(curSong);
+  if (!curSong) return;
+  if (curRiffId()) {
+    const list = riffs();
+    const r = list.find((x) => x.id === curRiffId());
+    if (!r) return;
+    r.fav = !r.fav;
+    store.set('riffs', list);
+    renderRiffs();
+    toast(r.fav ? 'Рифф сохранён: вкладка «Рифф»' : 'Рифф больше не сохранён');
+  } else if (curSong.id) toast(favorites.toggle(curSong) ? 'Добавлено в избранное' : 'Убрано из избранного');
   updateFav();
-  toast(added ? 'Добавлено в избранное' : 'Убрано из избранного');
 };
+$('#btn-versions').onclick = () => { closeDrawers(); openVersions(curSong.title, curSong.artist, null, curSong.srcId); };
 
-$('#btn-play').onclick = () => { if (practice.on) stopPractice(); if (api) api.playPause(); };
+function playPause() {
+  if (!api || !curScore) return;
+  if ($('#btn-play').classList.contains('failed')) return sounds.need(sfId, curScore);
+  if (!playerReady) return;
+  if (practice.on) stopPractice();
+  loop.edit = false;
+  api.playPause();
+}
+$('#btn-play').onclick = playPause;
 $('#btn-stop').addEventListener('click', () => { if (together.on) stopTogether(true); });
 $('#btn-stop').onclick = () => api && api.stop();
 const seekEl = $('#seek');
@@ -782,13 +910,37 @@ seekEl.addEventListener('input', () => {
   $('#t-cur').textContent = fmtTime((seekEl.value / 1000) * totalMs);
 });
 
-$$('#speed-chips button').forEach((b) =>
-  b.addEventListener('click', () => {
-    stopTrainer('Тренер выключен — скорость вручную');
-    $$('#speed-chips button').forEach((x) => x.classList.toggle('on', x === b));
-    if (api) api.playbackSpeed = Number(b.dataset.v);
-  })
-);
+/* --- скорость --- */
+let speed = 1;
+function setSpeed(v, byTrainer) {
+  if (!byTrainer) stopTrainer('Тренер выключен — скорость вручную', true);
+  speed = Math.max(0.25, Math.min(1.5, Math.round(v * 100) / 100));
+  if (api) api.playbackSpeed = speed;
+  $('#btn-speed').textContent = Math.round(speed * 100) + '%';
+  $('#btn-speed').classList.toggle('on', speed !== 1);
+}
+$('#btn-speed').onclick = () => openSheet('Скорость', (body) => {
+  body.innerHTML = `<div class="sp-head"><button class="icon-btn" aria-label="Медленнее на 5%">−</button><div><b></b><span></span></div><button class="icon-btn" aria-label="Быстрее на 5%">+</button></div>
+    <input class="filled sp-range" type="range" min="25" max="150" step="1" aria-label="Скорость">
+    <div class="sp-presets">${[50, 60, 70, 75, 80, 90, 100, 110, 125, 150].map((v) => `<button data-v="${v}">${v}</button>`).join('')}</div>
+    <button class="mode"><b>Тренер скорости</b><small>Повторяет кусок и сам прибавляет темп</small></button>`;
+  const range = $('.sp-range', body);
+  const draw = () => {
+    const p = Math.round(speed * 100);
+    $('.sp-head b', body).textContent = p + '%';
+    $('.sp-head span', body).textContent = curScore ? Math.round(curScore.tempo * speed) + ' BPM' : '';
+    range.value = p; paintRange(range);
+    $$('.sp-presets button', body).forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === p));
+  };
+  const set = (p) => { setSpeed(p / 100); draw(); };
+  const [minus, plus] = $$('.sp-head button', body);
+  minus.onclick = () => set(Math.ceil(speed * 20 - 1.001) * 5);
+  plus.onclick = () => set(Math.floor(speed * 20 + 1.001) * 5);
+  range.oninput = () => set(Number(range.value));
+  $$('.sp-presets button', body).forEach((b) => (b.onclick = () => set(Number(b.dataset.v))));
+  $('.mode', body).onclick = () => { closeSheet(); $('#chip-trainer').click(); };
+  draw();
+});
 $('#chip-metro').onclick = (e) => {
   const on = !e.currentTarget.classList.contains('on');
   e.currentTarget.classList.toggle('on', on);
@@ -802,72 +954,108 @@ $('#chip-count').onclick = (e) => {
 $('#chip-view').onclick = (e) => {
   if (!api) return;
   viewMode = viewMode === 'tab' ? 'scoretab' : 'tab';
-  $('span', e.currentTarget).textContent = viewMode === 'tab' ? 'Табы' : 'Ноты + табы';
+  $('span', e.currentTarget).textContent = viewMode === 'tab' ? 'Вид: табы' : 'Вид: ноты и табы';
   api.settings.display.staveProfile = viewMode === 'tab' ? window.alphaTab.StaveProfile.Tab : window.alphaTab.StaveProfile.ScoreTab;
   api.updateSettings();
   api.render();
 };
 
-/* Цикл по тактам: нажать цикл, затем первый и последний такт */
+/* Цикл: сразу берёт текущий такт, границы двигаются кнопками или нажатием на такт (на ленте и в табах) */
 function barRange(mb) { return { startTick: mb.start, endTick: mb.start + mb.calculateDuration() }; }
-function onPickBar(beat) {
-  const mb = beat.voice.bar.masterBar;
-  if (!pick.first) {
-    pick.first = mb;
-    api.playbackRange = barRange(mb);
-    api.isLooping = true;
-    toast('Теперь нажмите последний такт фрагмента (или начните играть)', 3500);
-  } else {
-    const a = pick.first.index <= mb.index ? pick.first : mb;
-    const b = pick.first.index <= mb.index ? mb : pick.first;
-    api.playbackRange = { startTick: a.start, endTick: b.start + b.calculateDuration() };
-    api.isLooping = true;
-    pick = { active: false, first: null };
-    $('#btn-loop').classList.add('on');
-    toast('Фрагмент зациклен');
-  }
+const loop = { on: false, a: 0, b: 0, edit: false, taps: 0 }; // edit — ждём нажатий на первый и последний такт
+const barAt = (tick) => { const m = curScore.masterBars; let i = m.findIndex((x) => tick < x.start + x.calculateDuration()); return i < 0 ? m.length - 1 : i; };
+function applyLoop() {
+  if (!api || !curScore) return;
+  const m = curScore.masterBars;
+  const r = loop.on ? { startTick: m[loop.a].start, endTick: barRange(m[loop.b]).endTick } : null;
+  api.playbackRange = r;
+  api.isLooping = loop.on || trainer.on;
+  hw.setLoop(r);
+  $('#btn-loop').classList.toggle('on', loop.on);
+  $('#loop-bar').classList.toggle('hidden', !loop.on);
+  $('#loop-a').textContent = loop.a + 1;
+  $('#loop-b').textContent = loop.b + 1;
+}
+function setLoop(a, b) {
+  const last = curScore.masterBars.length - 1;
+  loop.on = true;
+  loop.a = Math.max(0, Math.min(last, Math.min(a, b)));
+  loop.b = Math.max(0, Math.min(last, Math.max(a, b)));
+  applyLoop();
+  resyncModes();
+}
+function pickLoopBar(i) {
+  if (loop.taps++ === 0) return setLoop(i, i);
+  loop.edit = false;
+  setLoop(loop.a, i);
+  toast(`Цикл: такты ${loop.a + 1}–${loop.b + 1}`, 1600);
 }
 function clearLoop() {
   stopTrainer();
-  pick = { active: false, first: null };
-  if (api) { api.playbackRange = null; api.isLooping = false; }
-  $('#btn-loop').classList.remove('on');
+  loop.on = loop.edit = false;
+  applyLoop();
 }
 $('#btn-loop').onclick = () => {
-  if (!api || !curScore) return;
-  if (pick.active || $('#btn-loop').classList.contains('on')) {
-    clearLoop();
-    toast('Цикл выключен');
-  } else {
-    pick = { active: true, first: null };
-    $('#btn-loop').classList.add('on');
-    toast('Нажмите на первый такт фрагмента', 3500);
-  }
+  if (!api || !curScore) return toast('Сначала открой песню');
+  if (loop.on) { clearLoop(); resyncModes(); return; }
+  const i = barAt(api.tickPosition);
+  loop.edit = true; loop.taps = 0;
+  setLoop(i, i);
+  toast('Нажми на первый и последний такт куска', 2600);
 };
+const nudge = (id, da, db) => ($(id).onclick = () => {
+  loop.edit = false;
+  const a = loop.a + da, b = loop.b + db;
+  setLoop(da > 0 ? Math.min(a, loop.b) : a, db < 0 ? Math.max(b, loop.a) : b);
+});
+nudge('#loop-am', -1, 0); nudge('#loop-ap', 1, 0); nudge('#loop-bm', 0, -1); nudge('#loop-bp', 0, 1);
+$('#loop-x').onclick = () => $('#btn-loop').click();
+
+// сменили дорожку или цикл: «Жди меня» и «Играй вместе» пересобирают ноты
+function resyncModes() {
+  if (practice.on) {
+    practice.track = renderedTrack;
+    practice.steps = buildSteps(renderedTrack, api.playbackRange);
+    if (!practice.steps.length) { stopPractice(); return toast('На этой дорожке нет нот'); }
+    hw.clearMarks();
+    goStep(Math.max(0, practice.steps.findIndex((s) => s.tick >= (api.tickPosition || 0) - 5)));
+  }
+  if (together.on) {
+    together.steps = buildSteps(renderedTrack, api.playbackRange);
+    if (!together.steps.length) { stopTogether(); return toast('На этой дорожке нет нот'); }
+    resetRound();
+    together.lastTick = hw.tick();
+    while (together.next < together.steps.length && together.steps[together.next].tick < together.lastTick) together.next++;
+    hw.clearMarks();
+  }
+}
 
 /* ---------- Тренер скорости ----------
    Фрагмент (или вся песня) крутится по кругу, темп сам растёт: старт → +шаг каждые N кругов → цель. */
 const trainer = { on: false, start: 60, step: 5, target: 100, every: 1, laps: 0, speed: 1, lastT: 0 };
 Object.assign(trainer, store.get('trainer', {}), { on: false });
-function setSpeedUi(v) { $$('#speed-chips button').forEach((x) => x.classList.toggle('on', Math.abs(Number(x.dataset.v) - v) < 0.001)); }
 function trainerLabel() {
   const c = $('#chip-trainer');
-  c.textContent = trainer.on ? `Тренер · ${Math.round(trainer.speed * 100)}%` : 'Тренер';
+  $('b', c).textContent = trainer.on ? `Тренер скорости · ${Math.round(trainer.speed * 100)}%` : 'Тренер скорости';
   c.classList.toggle('on', trainer.on);
 }
-function stopTrainer(msg) {
+function stopTrainer(msg, keepSpeed) {
   if (!trainer.on) return;
   trainer.on = false;
   trainerLabel();
+  if (trainer.speed > trainer.start / 100) addResult(curSong, { acc: 0, speed: trainer.speed });
+  if (!keepSpeed) setSpeed(trainer.before, true); // темп и повтор — как до тренера
+  if (api) api.isLooping = loop.on;
   if (msg) toast(msg);
 }
 function startTrainer() {
   if (!api || !curScore) return toast('Сначала открой песню');
   trainer.on = true; trainer.laps = 0; trainer.lastT = 0;
   trainer.speed = trainer.start / 100;
+  trainer.before = speed;
+  loop.edit = false;
   store.set('trainer', { start: trainer.start, step: trainer.step, target: trainer.target, every: trainer.every });
-  api.playbackSpeed = trainer.speed;
-  setSpeedUi(trainer.speed);
+  setSpeed(trainer.speed, true);
   api.isLooping = true; // фрагмент не выбран — по кругу вся песня
   trainerLabel();
   api.stop();
@@ -883,8 +1071,7 @@ function trainerOnPosition(e) {
     const goal = trainer.target / 100;
     if (trainer.laps % trainer.every === 0 && trainer.speed < goal - 1e-6) {
       trainer.speed = Math.min(goal, Math.round((trainer.speed + trainer.step / 100) * 100) / 100);
-      api.playbackSpeed = trainer.speed;
-      setSpeedUi(trainer.speed);
+      setSpeed(trainer.speed, true);
       trainerLabel();
       toast(trainer.speed >= goal - 1e-6 ? `Цель ${trainer.target}% — держим темп` : `Темп ${Math.round(trainer.speed * 100)}%`, 1400);
     }
@@ -897,7 +1084,7 @@ $('#chip-trainer').onclick = () => {
   openSheet('Тренер скорости', (body) => {
     const hint = document.createElement('div');
     hint.className = 'mixhint';
-    const looped = $('#btn-loop').classList.contains('on') && api.playbackRange;
+    const looped = loop.on;
     hint.textContent = looped
       ? 'Крутится выбранный фрагмент. Темп растёт сам после каждого круга.'
       : 'Фрагмент не выбран — по кругу пойдёт вся песня. Чтобы тренировать кусок, сначала поставь цикл (кнопка со стрелками → первый и последний такт).';
@@ -930,18 +1117,36 @@ $('#chip-trainer').onclick = () => {
 };
 
 /* ---------- Лента-гриф ---------- */
-const hw = createHighway($('#highway canvas'), { speed: store.get('hwSpeed', 1), onSpeed: (i, name) => { store.set('hwSpeed', i); toast('Скорость ленты: ' + name, 1200); } });
+let scrubPlay = false; // играла ли песня до перемотки пальцем
+const hw = createHighway($('#highway canvas'), {
+  speed: store.get('hwSpeed', 1),
+  onSpeed: (i, name) => { store.set('hwSpeed', i); $('#lane-speed span').textContent = 'Лента: ' + name; },
+  canScrub: () => !together.on,
+  onTap: (tick) => {
+    if (!api || !curScore) return;
+    if (loop.on && loop.edit) return pickLoopBar(barAt(tick));
+    if (!practice.on && !together.on) playPause();
+  },
+  onScrub: (phase, tick) => {
+    if (!api || !curScore) return;
+    if (phase === 'start') { scrubPlay = api.playerState === 1; if (scrubPlay) api.pause(); return; }
+    if (phase === 'move') return;
+    if (practice.on) { const i = practice.steps.findIndex((s) => s.tick >= tick - 5); return goStep(i < 0 ? practice.steps.length - 1 : i); }
+    api.tickPosition = Math.round(tick);
+    if (scrubPlay) api.play();
+  },
+});
+$('#lane-speed span').textContent = 'Лента: ' + hw.speedName;
+$('#lane-speed').onclick = () => hw.cycleSpeed();
 let hwTempo = 120;
 function setHighway(on) {
   store.set('hw', on);
   $('#highway').classList.toggle('hidden', !on);
-  $('#chip-hw').classList.toggle('on', on);
   $$('#view-seg button').forEach((b) => b.classList.toggle('on', (b.dataset.v === 'lane') === on));
   $('#stage').classList.toggle('lane', on);
   if (on && renderedTrack) hw.setTrack(renderedTrack);
   hw.show(on);
 }
-$('#chip-hw').onclick = () => setHighway(!hw.on);
 $$('#view-seg button').forEach((b) => b.addEventListener('click', () => setHighway(b.dataset.v === 'lane')));
 setHighway(store.get('hw', true));
 
@@ -953,7 +1158,7 @@ const practice = { on: false, steps: [], i: 0, miss: 0, lapMiss: 0, laps: 0, det
 async function startPractice() {
   if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
   stopTogether();
-  if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку (кнопка «Дорожки»)');
+  if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку: «Ещё» → «Дорожки»');
   const steps = buildSteps(renderedTrack, api.playbackRange);
   if (!steps.length) return toast('На этой дорожке нет нот');
   stopTrainer();
@@ -966,11 +1171,14 @@ async function startPractice() {
     toast(window.isSecureContext ? 'Нет доступа к микрофону. Разрешите его в настройках браузера или Telegram' : 'Для микрофона нужен https', 4500);
     return;
   }
+  if (currentView !== 'player') return det.stop();
   Object.assign(practice, { on: true, steps, det, matcher: makeMatcher(det.sampleRate), miss: 0, lapMiss: 0, laps: 0, track: renderedTrack, muteUntil: performance.now() + 400 });
   // начинаем с ноты под курсором (или с начала фрагмента)
   const t = api.tickPosition || 0;
   let i = steps.findIndex((s) => s.tick >= t - 5);
   if (i < 0) i = 0;
+  $('#view-player').classList.add('practicing', 'waiting');
+  keepAwake('practice', true);
   $('#practice').classList.remove('hidden');
   $('#chip-wait').classList.add('on');
   hw.clearMarks();
@@ -983,7 +1191,10 @@ function stopPractice() {
   practice.on = false;
   if (practice.det) practice.det.stop();
   practice.det = null;
+  if (practice.laps) addResult(curSong, { acc: practice.lastAcc, speed: 1 });
   $('#practice').classList.add('hidden');
+  $('#view-player').classList.remove('practicing', 'waiting');
+  keepAwake('practice', false);
   $('#chip-wait').classList.remove('on');
   hw.stopWait();
 }
@@ -992,6 +1203,7 @@ function goStep(i) {
   const n = practice.steps.length;
   if (i >= n) {
     practice.laps++;
+    practice.lastAcc = Math.round((100 * n) / (n + practice.lapMiss));
     toast(practice.lapMiss ? `Круг пройден! Ошибок: ${practice.lapMiss}` : 'Круг пройден без ошибок 🔥', 2600);
     practice.lapMiss = 0;
     i = 0;
@@ -1023,12 +1235,7 @@ let prUiT = 0;
 function onPracticeFrame(buf) {
   if (!practice.on) return;
   // сменили дорожку — пересобираем ноты
-  if (practice.track !== renderedTrack) {
-    practice.track = renderedTrack;
-    practice.steps = buildSteps(renderedTrack, api.playbackRange);
-    if (!practice.steps.length) { stopPractice(); return toast('На этой дорожке нет нот'); }
-    goStep(0);
-  }
+  if (practice.track !== renderedTrack) return resyncModes();
   const now = performance.now();
   if (now < practice.muteUntil) return; // звучит «Послушать» — не принимаем его за игру
   const r = practice.matcher.frame(buf, now);
@@ -1110,7 +1317,7 @@ const WIN_BEFORE = 160, WIN_AFTER = 380; // мс до и после ноты, к
 async function startTogether() {
   if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
   if (!playerReady) return toast('Звуки ещё грузятся — секунду');
-  if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку (кнопка «Дорожки»)');
+  if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку: «Ещё» → «Дорожки»');
   const steps = buildSteps(renderedTrack, api.playbackRange);
   if (!steps.length) return toast('На этой дорожке нет нот');
   stopPractice();
@@ -1119,10 +1326,13 @@ async function startTogether() {
   const det = new PitchDetector({ onFrame: onTogetherFrame, interval: 25 });
   try { await det.start(store.get('micId', '')); }
   catch (e) { return toast('Нет доступа к микрофону. Разрешите его в настройках браузера или Telegram', 4500); }
+  if (currentView !== 'player') return det.stop();
   Object.assign(together, { on: true, steps, det, matcher: makeMatcher(det.sampleRate, { refractory: 90, needFrames: 1 }) });
   resetRound();
   const el = $('#practice');
   el.classList.remove('hidden'); el.classList.add('together');
+  $('#view-player').classList.add('practicing');
+  keepAwake('practice', true);
   $('#pr-label').textContent = 'Точность';
   $('#chip-together').classList.add('on');
   hw.clearMarks();
@@ -1145,6 +1355,8 @@ function stopTogether(silent) {
   together.det = null;
   const el = $('#practice');
   el.classList.add('hidden'); el.classList.remove('together');
+  $('#view-player').classList.remove('practicing');
+  keepAwake('practice', false);
   $('#pr-label').textContent = 'Сыграй';
   $('#chip-together').classList.remove('on');
   if (api) { api.pause(); applyMix(); }
@@ -1210,6 +1422,7 @@ function showResults(lap) {
   const acc = Math.round((100 * together.hits) / done);
   const hard = [...together.barMiss.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
   const best = together.best;
+  addResult(curSong, { acc, speed });
   openSheet(lap ? 'Круг пройден' : 'Итог', (body) => {
     const g = document.createElement('div');
     g.className = 'results';
@@ -1224,10 +1437,8 @@ function showResults(lap) {
         b.onclick = () => {
           closeSheet();
           stopTogether(true);
-          const mb = curScore.masterBars[bar];
-          api.playbackRange = barRange(mb); api.isLooping = true;
-          $('#btn-loop').classList.add('on');
-          api.tickPosition = mb.start;
+          setLoop(bar, bar);
+          api.tickPosition = curScore.masterBars[bar].start;
           setTimeout(startPractice, 200);
         };
         box.append(b);
@@ -1309,7 +1520,7 @@ $('#btn-tracks').onclick = () => {
           show.className = 'mini' + (shown ? ' on' : '');
           show.innerHTML = EYE;
           show.setAttribute('aria-label', 'Показать табы этой дорожки');
-          show.onclick = () => { renderedTrack = t; hw.setTrack(t); userVol = new Map(); api.renderTracks([t]); updateHeader(); applyMix(); drawRows(); };
+          show.onclick = () => { renderedTrack = t; hw.setTrack(t); userVol = new Map(); api.renderTracks([t]); updateHeader(); applyMix(); resyncModes(); drawRows(); };
           row.append(show);
         }
         const m = document.createElement('button');
@@ -1363,7 +1574,7 @@ function detectAmp(score) {
   return { preset, drive, low: 0, mid: 0, high: 0, why: why.join(', ') };
 }
 function updateRouting() {
-  const useAmp = !!(SOUNDFONTS[sfId].amp && AMP.installed);
+  const useAmp = !!(SOUND_SETS[sfId].amp && AMP.installed);
   if (!curScore) { setAmp({ active: useAmp }); return; }
   ampAuto = detectAmp(curScore);
   const st = savedAmp() || ampAuto;
@@ -1373,7 +1584,7 @@ function updateRouting() {
 $('#btn-sound').onclick = () => {
   if (!api) return toast('Сначала открой песню');
   openSheet('Звук', (body) => {
-    const ampOn = SOUNDFONTS[sfId].amp && AMP.installed;
+    const ampOn = SOUND_SETS[sfId].amp && AMP.installed;
     if (ampOn) {
       const note = document.createElement('div');
       note.className = 'auto-note';
@@ -1413,11 +1624,10 @@ $('#btn-sound').onclick = () => {
     }
     const h2 = document.createElement('h3'); h2.textContent = 'Набор звуков';
     body.append(h2);
-    const SUBS = { amp: 'живая гитара через усилитель, остальное MuseScore', muse: 'общий набор инструментов', gu: 'запасной набор' };
-    Object.entries(SOUNDFONTS).forEach(([id, f]) => {
+    Object.entries(SOUND_SETS).forEach(([id, f]) => {
       const b = document.createElement('button');
       b.className = 'opt' + (sfId === id ? ' on' : '');
-      b.innerHTML = `<span>${esc(f.name)}<br><small>${SUBS[id] || ''}</small></span>${sfId === id ? '✓' : ''}`;
+      b.innerHTML = `<span>${esc(f.name)}<br><small>${f.sub}</small></span>${sfId === id ? '✓' : ''}`;
       b.onclick = () => { closeSheet(); setSoundfont(id); };
       body.append(b);
     });
@@ -1654,13 +1864,47 @@ function makeRiff(seed) {
     seed,
   });
 }
+/* --- мои риффы: последние хранятся сами, с сердечком — навсегда --- */
+const riffs = () => store.get('riffs', []);
+function keepRiff(title, artist, tex, riff) {
+  const id = 'r' + Date.now().toString(36) + Math.floor(Math.random() * 1e3).toString(36);
+  const { tex: _, ...meta } = riff;
+  const list = [{ id, title, artist, tex, riff: meta, at: Date.now() }, ...riffs()];
+  let loose = 0;
+  store.set('riffs', list.filter((r) => r.fav || ++loose <= 8).slice(0, 60));
+  renderRiffs();
+  return id;
+}
+function openSavedRiff(id) {
+  const r = riffs().find((x) => x.id === id);
+  if (r) loadTex(r.tex, { id: null, title: r.title, artist: r.artist, riff: { ...r.riff, tex: r.tex }, riffSaved: r.id });
+}
+function renderRiffs() {
+  const list = [...riffs()].sort((a, b) => !!b.fav - !!a.fav || b.at - a.at);
+  $('#my-riffs-h').classList.toggle('hidden', !list.length);
+  const box = $('#my-riffs');
+  box.innerHTML = '';
+  list.forEach((r) => {
+    const row = songRow({ title: r.title, artist: r.artist, riffId: r.id });
+    const x = document.createElement('button');
+    x.className = 'ver' + (r.fav ? ' fav' : '');
+    x.textContent = r.fav ? '♥' : '♡';
+    x.setAttribute('aria-label', r.fav ? 'Убрать из сохранённых' : 'Сохранить рифф');
+    x.onclick = () => { const all = riffs(); const it = all.find((q) => q.id === r.id); it.fav = !it.fav; store.set('riffs', all); renderRiffs(); updateFav(); };
+    $('.go', row).remove();
+    row.append(x);
+    box.append(row);
+  });
+}
+
 function openRiff(r) {
-  loadTex(r.tex, { id: null, title: r.title, artist: `${r.genre} · ${r.tempo} BPM · ${r.tuning}`, riff: r });
+  loadTex(r.tex, { riffSaved: keepRiff(r.title, `${r.genre} · ${r.tempo} BPM · ${r.tuning}`, r.tex, r), id: null, title: r.title, artist: `${r.genre} · ${r.tempo} BPM · ${r.tuning}`, riff: r });
 }
 function openAiRiff(r, st) {
   const meta = { ...r, ai: true, styleKey: st.key, styleName: st.name, style: st };
   const what = r.leadMode === 'solo' ? ' · соло' : r.leadMode === 'melody' ? ' · мелодия' : '';
-  loadTex(r.tex, { id: null, title: r.title, artist: `${st.name}${what} · ${r.tempo} BPM · ${tuningLabel(r.tuning)}`, riff: meta });
+  const sub = `${st.name}${what} · ${r.tempo} BPM · ${tuningLabel(r.tuning)}`;
+  loadTex(r.tex, { riffSaved: keepRiff(r.title, sub, r.tex, meta), id: null, title: r.title, artist: sub, riff: meta });
 }
 const withLead = (m, r, mode, opts) => (mode && mode !== 'riff' ? addLead(m, r, mode, opts, riffToTex) : r);
 const modelOf = (r) => models.get(r.styleKey) || getModel(r.style);
@@ -1746,30 +1990,14 @@ setWhat(riffState.what);
 loadSimilar();
 syncTempoUi();
 renderSongs();
+renderRiffs();
 
 
 /* ---------- Новые кнопки плеера ---------- */
-// скорость: по кругу 100 → 80 → 60 → 40, подпись следует за кнопками в «Ещё» (их меняет и тренер)
-const SPEED_ORDER = ['1', '0.8', '0.6', '0.4'];
-function syncSpeedBtn() {
-  const on = $('#speed-chips button.on');
-  const v = on ? Number(on.dataset.v) : 1;
-  $('#btn-speed').textContent = Math.round(v * 100) + '%';
-  $('#btn-speed').classList.toggle('on', v < 1);
-}
-$('#btn-speed').addEventListener('click', () => {
-  const cur = ($('#speed-chips button.on') || {}).dataset?.v || '1';
-  const next = SPEED_ORDER[(SPEED_ORDER.indexOf(cur) + 1) % SPEED_ORDER.length];
-  const b = $(`#speed-chips button[data-v="${next}"]`);
-  if (b) b.click();
-});
-new MutationObserver(syncSpeedBtn).observe($('#speed-chips'), { subtree: true, attributes: true, attributeFilter: ['class'] });
-syncSpeedBtn();
-
 $('#btn-more').addEventListener('click', () => openDrawer('#more-sheet'));
-$('#btn-practice').addEventListener('click', () => openDrawer('#practice-sheet'));
+$('#btn-practice').addEventListener('click', () => { drawToday(); openDrawer('#practice-sheet'); });
 $('#btn-inputs').addEventListener('click', () => { closeDrawers(); openInputs(); });
-// после выбора в шторке — закрыть её (скорость и «Табы» оставляют открытой, чтобы видеть результат)
+// после выбора в шторке — закрыть её («Табы» и скорость ленты оставляют открытой, чтобы видеть результат)
 ['#btn-stop', '#chip-count', '#chip-wait', '#chip-together', '#chip-trainer'].forEach((id) =>
   $(id).addEventListener('click', () => { if (!$('#more-sheet').classList.contains('hidden') || !$('#practice-sheet').classList.contains('hidden')) closeDrawers(); }));
 // кнопка «Практика» подсвечивается, пока идёт какой-то режим
@@ -1777,3 +2005,44 @@ new MutationObserver(() => {
   const on = ['#chip-wait', '#chip-together', '#chip-trainer'].some((id) => $(id).classList.contains('on'));
   $('#btn-practice').classList.toggle('on', on);
 }).observe($('#practice-sheet'), { subtree: true, attributes: true, attributeFilter: ['class'] });
+
+/* ---------- История занятий ---------- */
+setInterval(() => { if (!document.hidden && ((api && api.playerState === 1) || practice.on || (scales && scales.playing))) addSeconds(5); }, 5000);
+function drawToday() {
+  const min = week()[6].min, d = streak();
+  $('#btn-history small').textContent = min || d ? `Сегодня ${min} мин${d > 1 ? ` · ${d} ${plural(d, 'день', 'дня', 'дней')} подряд` : ''}` : 'Минуты по дням и точность по песням';
+}
+$('#btn-history').onclick = () => {
+  openSheet('История занятий', (body) => {
+    const w = week(), max = Math.max(10, ...w.map((x) => x.min));
+    const total = w.reduce((a, x) => a + x.min, 0);
+    body.innerHTML = `<div class="week">${w.map((x) => `<div><small>${x.min || ''}</small><i style="height:${Math.round((x.min / max) * 72) + 3}px"></i><span>${x.label}</span></div>`).join('')}</div>
+      <div class="mixhint">За неделю ${total} мин${streak() > 1 ? ` · ${streak()} ${plural(streak(), 'день', 'дня', 'дней')} подряд` : ''}. Считается время, когда играет песня, практика или тренажёр.</div><h3>Песни</h3>`;
+    const list = results();
+    if (!list.length) body.insertAdjacentHTML('beforeend', '<div class="empty-list">Сыграй песню в «Играй вместе» или «Жди меня», и здесь появится точность.</div>');
+    list.forEach((r) => {
+      const b = document.createElement('button');
+      b.className = 'opt';
+      const when = new Date(r.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+      b.innerHTML = `<span>${esc(r.title)}<br><small>${esc(r.artist || '')} · ${when} · ${r.runs} ${plural(r.runs, 'раз', 'раза', 'раз')}</small></span><span class="res">${r.best ? `<b>${r.best}%</b><small>темп ${r.bestSpeed}%</small>` : `<b>${r.speed}%</b><small>темп</small>`}</span>`;
+      b.onclick = () => { closeSheet(); openSong({ id: r.id, title: r.title, artist: r.artist }); };
+      body.append(b);
+    });
+  });
+};
+
+/* ---------- Пустой плеер, клавиатура, офлайн ---------- */
+$('#empty-find').onclick = () => { showView('songs'); $('#search-input').focus(); };
+$('#empty-riff').onclick = () => showView('riff');
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeSheet(); closeDrawers(); return; }
+  if (currentView !== 'player' || e.target.closest('input, select, textarea') || !curScore || !api) return;
+  if (e.key === ' ') { e.preventDefault(); if (!e.repeat) playPause(); }
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    const m = curScore.masterBars, i = barAt(api.tickPosition) + (e.key === 'ArrowRight' ? 1 : -1);
+    api.tickPosition = m[Math.max(0, Math.min(m.length - 1, i))].start;
+  }
+});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

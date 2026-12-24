@@ -1,9 +1,10 @@
 // Тренажёр «Synyster»: гаммы на грифе, позиции по 3 ноты на струну,
 // секвенции с табами, свой звук (щипок + клик) и лестница темпа.
-import { NOTE_NAMES, midiToFreq } from './tunings.js';
+import { NOTE_NAMES, midiToFreq, TUNINGS, getTuning } from './tunings.js';
 
-const OPEN = [40, 45, 50, 55, 59, 64]; // стандарт E, от 6-й струны к 1-й
-const STRING_NAMES = ['E', 'A', 'D', 'G', 'B', 'e'];
+let OPEN = getTuning('std').notes; // от 6-й струны к 1-й, меняется выбором строя
+// аппликатуры «по 3 на струну» рассчитаны на обычные интервалы между струнами
+const TUNES = TUNINGS.filter((t) => t.notes.length === 6 && !/dadgad|open/.test(t.id));
 
 export const SCALES = [
   { id: 'harm', name: 'Гармонический минор', iv: [0, 2, 3, 5, 7, 8, 11], ch: [11],
@@ -38,9 +39,10 @@ function nextInScale(m, root, sc) { do { m++; } while (!inScale(m, root, sc)); r
 // Позиция: старт с p-й ноты гаммы на 6-й струне, дальше по 3 (или 2) ноты на струну вверх
 export function positionNotes(root, sc, p) {
   const nps = sc.iv.length >= 7 ? 3 : 2;
+  const low = OPEN[1] - 5; // в Drop-строях форма та же, а на 6-й струне лады сдвинуты на 2 вверх
   const starts = [];
-  for (let f = 0; f < 12; f++) if (inScale(OPEN[0] + f, root, sc)) starts.push(f);
-  let m = OPEN[0] + starts[p % starts.length];
+  for (let f = 0; f < 12; f++) if (inScale(low + f, root, sc)) starts.push(f);
+  let m = low + starts[p % starts.length];
   const notes = [];
   for (let s = 0; s < 6; s++) {
     for (let k = 0; k < nps; k++) {
@@ -139,16 +141,16 @@ function dailyPick() {
 }
 
 /* ---------- Интерфейс ---------- */
-export function initScales({ store, toast }) {
+export function initScales({ store, toast, onPlay }) {
   const $ = (s) => document.querySelector(s);
   const el = {
     daily: $('#sc-daily'), roots: $('#sc-roots'), scales: $('#sc-scales'), desc: $('#sc-desc'),
     pos: $('#sc-pos'), board: $('#sc-board'), pats: $('#sc-pats'), tab: $('#sc-tab'),
-    bpm: $('#sc-bpm'), best: $('#sc-best'), sound: $('#sc-sound'), play: $('#sc-play'),
+    bpm: $('#sc-bpm'), best: $('#sc-best'), sound: $('#sc-sound'), play: $('#sc-play'), tune: $('#sc-tune'),
   };
-  const st = Object.assign({ root: 4, scale: 'harm', pos: 1, pattern: 'by3', sound: 'notes' }, store.get('scalesState', {}));
+  const st = Object.assign({ root: 4, scale: 'harm', pos: 1, pattern: 'by3', sound: 'notes', tuning: 'std' }, store.get('scalesState', {}));
   const tempos = store.get('scalesTempo', {});
-  const save = () => store.set('scalesState', { root: st.root, scale: st.scale, pos: st.pos, pattern: st.pattern, sound: st.sound });
+  const save = () => store.set('scalesState', { root: st.root, scale: st.scale, pos: st.pos, pattern: st.pattern, sound: st.sound, tuning: st.tuning });
   const tKey = () => st.scale + ':' + st.pattern;
   const tempo = () => (tempos[tKey()] ||= { bpm: 60, best: 0 });
   const saveTempo = () => store.set('scalesTempo', tempos);
@@ -158,11 +160,14 @@ export function initScales({ store, toast }) {
   function chipRow(box, items, isOn, onPick) {
     box.innerHTML = items.map((it, i) => `<button class="chip${isOn(it) ? ' on' : ''}" data-i="${i}">${it.label}</button>`).join('');
     box.querySelectorAll('button').forEach((b) => (b.onclick = () => onPick(items[+b.dataset.i])));
+    const on = box.querySelector('.on');
+    if (on) box.scrollLeft = on.offsetLeft - box.offsetLeft - 60;
   }
 
   function renderControls() {
     const sc = getScale(st.scale);
     chipRow(el.roots, NOTE_NAMES.map((n, i) => ({ label: n, v: i })), (it) => it.v === st.root, (it) => { st.root = it.v; update(); });
+    chipRow(el.tune, TUNES.map((t) => ({ label: t.name, v: t.id })), (it) => it.v === st.tuning, (it) => { st.tuning = it.v; update(); });
     chipRow(el.scales, SCALES.map((s) => ({ label: s.name, v: s.id })), (it) => it.v === st.scale, (it) => {
       st.scale = it.v;
       if (st.pos > positionCount(getScale(it.v))) st.pos = 1;
@@ -215,7 +220,7 @@ export function initScales({ store, toast }) {
     // струны
     for (let s = 0; s < 6; s++) {
       svg += `<line x1="${padL}" y1="${y(s)}" x2="${W - 8}" y2="${y(s)}" class="sb-str" style="stroke-width:${1 + (5 - s) * 0.3}"/>`;
-      svg += `<text x="10" y="${y(s) + 4}" class="sb-sname">${STRING_NAMES[s]}</text>`;
+      svg += `<text x="10" y="${y(s) + 4}" class="sb-sname">${NOTE_NAMES[pc(OPEN[s])]}</text>`;
     }
     // ноты
     const curN = cur >= 0 ? seq[cur] : null;
@@ -256,6 +261,7 @@ export function initScales({ store, toast }) {
   }
 
   function update() {
+    OPEN = getTuning(st.tuning).notes;
     const sc = getScale(st.scale);
     notes = positionNotes(st.root, sc, Math.max(1, st.pos) - 1);
     seq = buildSequence(notes, st.pattern);
@@ -268,6 +274,8 @@ export function initScales({ store, toast }) {
   /* ---- Плеер ---- */
   const play = { on: false, idx: 0, beat: 0, next: 0, timer: 0, vis: [], raf: 0 };
   function schedule() {
+    // вкладка была свёрнута: не выпаливаем накопившиеся ноты разом
+    if (play.next < ctx.currentTime - 0.2) play.next = ctx.currentTime + 0.05;
     const npb = getPattern(st.pattern).npb;
     while (play.next < ctx.currentTime + 0.12) {
       const step = 60 / tempo().bpm / npb;
@@ -293,6 +301,7 @@ export function initScales({ store, toast }) {
     play.timer = setInterval(schedule, 25);
     schedule();
     play.raf = requestAnimationFrame(frame);
+    onPlay(true);
     el.play.textContent = 'Стоп';
     el.play.classList.add('stop');
   }
@@ -301,6 +310,7 @@ export function initScales({ store, toast }) {
     play.on = false;
     clearInterval(play.timer); cancelAnimationFrame(play.raf);
     cur = -1; markTab(); renderBoard();
+    onPlay(false);
     el.play.textContent = 'Играть';
     el.play.classList.remove('stop');
   }
@@ -324,5 +334,5 @@ export function initScales({ store, toast }) {
   };
 
   update();
-  return { stop };
+  return { stop, get playing() { return play.on; } };
 }

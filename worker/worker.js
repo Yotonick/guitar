@@ -1,5 +1,6 @@
 // Cloudflare Worker: поиск и загрузка табов с GProTab.net (бесплатный тариф)
 //   GET /search?q=metallica enter sandman&size=20 -> [{id,title,artist}]
+//   GET /versions?id=metallica/enter-sandman      -> [{id,title,artist,downloads,rating,votes,type,size}]
 //   GET /file?id=metallica/enter-sandman          -> файл Guitar Pro
 // Браузер не может обратиться к сайту напрямую (CORS), поэтому нужен этот посредник.
 
@@ -46,10 +47,29 @@ const h1 = (html) => text((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/) || ['', ''])[
 /* ---------- поиск ---------- */
 // названия на сайте записаны латиницей: «Кино» -> «kino»
 const RU = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
+// апостроф на сайте — пробел: «Don't cry» -> «Don t cry»
 const norm = (s) => s.toLowerCase().replace(/[а-яё]/g, (c) => RU[c])
-  .normalize('NFD').replace(/[\u0300-\u036f'’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+// для сравнения: без пробелов и без The — «AC/DC» = «acdc», «Beatles» = «The Beatles»
+const tight = (s) => norm(s).replace(/^the /, '').replace(/ /g, '');
+// «dont cry» -> «don t cry»
+const apos = (q) => q.replace(/\b(don|can|won|ain|isn|didn|doesn|wasn|couldn|shouldn|wouldn)t\b/g, '$1 t').replace(/\b(i)m\b/g, '$1 m');
 
 const byTitle = (a, b) => a.title.localeCompare(b.title, 'en', { numeric: true });
+const uniq = (list) => [...new Map(list.map((s) => [s.id, s])).values()];
+
+function distance(a, b) { // расстояние Левенштейна
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0]; row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = t;
+    }
+  }
+  return row[b.length];
+}
 
 async function songSearch(q) {
   const { artists, songs } = links(await page('/en/search?type=song&q=' + encodeURIComponent(q)));
@@ -59,30 +79,81 @@ async function songSearch(q) {
   for (const s of list) n[s.artist] = (n[s.artist] || 0) + 1;
   return list.sort((a, b) => n[b.artist] - n[a.artist] || a.artist.localeCompare(b.artist) || byTitle(a, b));
 }
-async function artistSongs(name) {
-  const { artists } = links(await page('/en/search?type=artist&q=' + encodeURIComponent(name)));
-  const hit = [...artists].find(([slug, t]) => norm(t) === name || norm(slug) === name);
-  if (!hit) return null;
-  const html = await page('/en/tabs/' + hit[0]);
-  return [...links(html).songs].filter(([, s]) => s.slug === hit[0])
-    .map(([id, s]) => ({ id, title: s.title, artist: h1(html) || hit[1] })).sort(byTitle);
+const artistList = async (q) => [...links(await page('/en/search?type=artist&q=' + encodeURIComponent(q))).artists];
+async function songsOf(slug, name) {
+  const html = await page('/en/tabs/' + slug);
+  return [...links(html).songs].filter(([, s]) => s.slug === slug)
+    .map(([id, s]) => ({ id, title: s.title, artist: h1(html) || name })).sort(byTitle);
 }
+async function artistSongs(name) {
+  const want = tight(name);
+  if (!want) return null;
+  const queries = [...new Set([norm(name).replace(/^the /, ''), want])];
+  for (const q of queries) {
+    const hit = (await artistList(q)).find(([slug, t]) => tight(t) === want || tight(slug.replace(/-/g, ' ')) === want);
+    if (hit) return songsOf(hit[0], hit[1]);
+  }
+  return null;
+}
+// опечатка в названии группы: «metalica» -> Metallica. Ищем по началу и концу слова.
+async function artistFuzzy(name) {
+  const want = tight(name);
+  if (want.length < 5) return null;
+  const half = Math.max(4, Math.floor(want.length / 2));
+  const lists = await Promise.all([artistList(want.slice(0, half)), artistList(want.slice(-half))]);
+  const best = lists.flat().map(([slug, t]) => ({ slug, t, d: distance(tight(t), want) })).sort((a, b) => a.d - b.d)[0];
+  return best && best.d <= (want.length >= 8 ? 2 : 1) ? songsOf(best.slug, best.t) : null;
+}
+const pick = (list, rest) => {
+  const words = rest.map((x) => tight(x)).filter(Boolean);
+  const want = words.join('');
+  // сначала точное название, потом его версии, потом похожие: «metallica one» — это One, а не Gone with you
+  const rank = (s) => { const t = norm(s.title).replace(/ /g, ''); return t === want ? 0 : t.replace(/\d+$/, '') === want ? 1 : t.startsWith(want) ? 2 : ` ${norm(s.title)} `.includes(` ${rest.join(' ')} `) ? 3 : 4; };
+  return (list || []).filter((s) => { const t = norm(s.title).replace(/ /g, ''); return words.every((x) => t.includes(x)); }).sort((a, b) => rank(a) - rank(b));
+};
 async function search(raw) {
   const q = norm(raw);
   if (!q) return [];
   const [own, songs] = await Promise.all([artistSongs(q), songSearch(q)]);
-  if (own || songs.length) return [...new Map([...(own || []), ...songs].map((s) => [s.id, s])).values()];
+  if (own || songs.length) return uniq([...(own || []), ...songs]);
   // сайт ищет только по исполнителю или только по песне, поэтому «исполнитель песня» делим сами
   const w = q.split(' ').slice(0, 7);
-  for (let k = 1; k < w.length; k++) {
-    for (const [name, rest] of [[w.slice(0, k), w.slice(k)], [w.slice(k), w.slice(0, k)]]) {
-      const list = await artistSongs(name.join(' '));
-      const found = (list || []).filter((s) => { const t = norm(s.title); return rest.every((x) => t.includes(x)); });
-      if (found.length) return found;
-    }
+  const splits = [];
+  for (let k = 1; k < w.length; k++) splits.push([w.slice(0, k), w.slice(k)], [w.slice(k), w.slice(0, k)]);
+  for (const [name, rest] of splits) {
+    const found = pick(await artistSongs(name.join(' ')), rest);
+    if (found.length) return found;
+  }
+  if (apos(q) !== q) { const s = await songSearch(apos(q)); if (s.length) return s; }
+  for (const [name, rest] of [[w, []], ...splits].slice(0, 5)) {
+    const found = pick(await artistFuzzy(name.join(' ')), rest);
+    if (found.length) return found;
   }
   return [];
 }
+
+/* ---------- версии одной песни ---------- */
+const baseSlug = (s) => s.replace(/-\d+$/, '');
+async function info(id) {
+  const t = text((await page('/en/tabs/' + id)).replace(/<(script|style)[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, ' | ')).replace(/(\| )+/g, '| ');
+  const val = (label) => ((t.match(new RegExp(label + '[\\s|:·]*([^|]+)', 'i')) || [])[1] || '').trim();
+  const rating = t.match(/Rating[\s|:]*([\d.]+)\s*\/\s*5[\s|\-–]*(\d+)?/i) || [];
+  return { downloads: Number(val('Times downloaded').replace(/\D/g, '')) || 0, type: val('Tab file type').split(' ')[0], size: (val('File size').match(/^~?[\d.]+ ?[km]b/i) || [''])[0], rating: Number(rating[1]) || 0, votes: Number(rating[2]) || 0 };
+}
+async function versions(id) {
+  const [slug, song] = id.split('/');
+  const all = await songsOf(slug, slug);
+  const has = new Set(all.map((s) => s.id));
+  const base = has.has(`${slug}/${baseSlug(song)}`) ? baseSlug(song) : song; // «Song 2» — не вторая версия «Song»
+  const list = all.filter((s) => { const x = s.id.split('/')[1]; return x === base || baseSlug(x) === base; }).slice(0, 24);
+  const queue = list.slice();
+  const out = [];
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    while (queue.length) { const s = queue.shift(); out.push({ ...s, ...(await info(s.id).catch(() => ({}))) }); }
+  }));
+  return out.sort((a, b) => (b.downloads || 0) - (a.downloads || 0) || byTitle(a, b));
+}
+const okId = (id) => /^[\w.%-]+\/[\w.%-]+$/.test(id) && !id.includes('..');
 
 export default {
   async fetch(request) {
@@ -95,12 +166,17 @@ export default {
       }
       if (url.pathname === '/file') {
         const id = url.searchParams.get('id') || '';
-        if (!/^[\w.%-]+\/[\w.%-]+$/.test(id) || id.includes('..')) return json({ error: 'Нужен id вида исполнитель/песня' }, 400);
+        if (!okId(id)) return json({ error: 'Нужен id вида исполнитель/песня' }, 400);
         const res = await get(`/en/tabs/${id}?download`);
         if (/text\/html/.test(res.headers.get('Content-Type') || '')) throw new Error('GProTab не отдал файл этой песни');
         return new Response(res.body, { headers: { ...CORS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' } });
       }
-      return json({ ok: true, usage: ['/search?q=...', '/file?id=...'] });
+      if (url.pathname === '/versions') {
+        const id = url.searchParams.get('id') || '';
+        if (!okId(id)) return json({ error: 'Нужен id вида исполнитель/песня' }, 400);
+        return json(await versions(id), 200, { 'Cache-Control': 'public, max-age=86400' });
+      }
+      return json({ ok: true, usage: ['/search?q=...', '/versions?id=...', '/file?id=...'] });
     } catch (e) {
       return json({ error: String(e.message || e) }, 502);
     }

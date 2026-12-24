@@ -25,6 +25,10 @@ export const TUNINGS = [
   { id: 'openg', name: 'Open G', notes: [38, 43, 50, 55, 59, 62] },
   { id: '7std', name: '7 струн (B)', notes: [35, 40, 45, 50, 55, 59, 64] },
   { id: '7dropa', name: '7 струн Drop A', notes: [33, 40, 45, 50, 55, 59, 64] },
+  { id: '8std', name: '8 струн (F#)', notes: [30, 35, 40, 45, 50, 55, 59, 64], tunerOnly: true },
+  { id: 'bass', name: 'Бас (E)', notes: [28, 33, 38, 43], tunerOnly: true },
+  { id: 'bassd', name: 'Бас Drop D', notes: [26, 33, 38, 43], tunerOnly: true },
+  { id: 'bass5', name: 'Бас 5 струн (B)', notes: [23, 28, 33, 38, 43], tunerOnly: true },
 ];
 
 export const getTuning = (id) => TUNINGS.find((t) => t.id === id) || TUNINGS[0];

@@ -737,16 +737,20 @@ export async function collectSongs(style, api, onProgress = () => {}, target = 2
   const artists = style.artists;
   const per = Math.max(2, Math.min(8, Math.ceil(target / artists.length)));
   onProgress(0, 1, 'Ищу песни…');
-  const lists = await Promise.all(artists.map((a) => api.searchSongs(a, 200).catch(() => [])));
+  const lists = await Promise.all(artists.map((a) => api.searchSongs(a, 500).catch(() => [])));
+  const keyOf = (s) => (s.artist + '|' + s.title).toLowerCase().replace(/\(.*?\)|live|remaster(ed)?/g, '').trim().replace(/\s+\d+$/, ''); // «Blind 2» — версия той же песни
   const picked = [];
   const seen = new Set();
   lists.forEach((list, i) => {
     const want = artists[i].toLowerCase();
     const own = list.filter((s) => s && s.artist && s.artist.toLowerCase().replace(/[^a-zа-я0-9]/g, '').includes(want.replace(/[^a-zа-я0-9]/g, '')));
-    const src = own.length ? own : (style.builtin ? [] : list);
+    // чем больше у песни версий, тем она известнее — с таких и начинаем
+    const count = {};
+    for (const s of own.length ? own : list) count[keyOf(s)] = (count[keyOf(s)] || 0) + 1;
+    const src = (own.length ? own : (style.builtin ? [] : list)).slice().sort((x, y) => count[keyOf(y)] - count[keyOf(x)]);
     let n = 0;
     for (const s of src) {
-      const k = (s.artist + '|' + s.title).toLowerCase().replace(/\(.*?\)|live|remaster(ed)?/g, '').trim().replace(/\s+\d+$/, ''); // «Blind 2» — другая версия той же песни
+      const k = keyOf(s);
       if (seen.has(k)) continue;
       seen.add(k);
       picked.push(s);

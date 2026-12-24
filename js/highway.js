@@ -19,6 +19,9 @@ export function createHighway(canvas, opts = {}) {
   let shownTick = 0;
   let waitTick = null; // режим «Жди меня»: куда подъехать
   const hits = new Set(), misses = new Set();
+  let loop = null;      // { startTick, endTick } — подсветка цикла
+  let scrub = null;     // палец ведёт ленту: текущий тик
+  let ppt = 0.1, hitAt = 60;
   let flashTick = -1, flashAt = 0, flashKind = 'hit';
 
   function setTrack(t) {
@@ -89,6 +92,7 @@ export function createHighway(canvas, opts = {}) {
   function clearMarks() { hits.clear(); misses.clear(); }
 
   function currentTick() {
+    if (scrub != null) return scrub;
     if (waitTick != null) return waitTick;
     if (!playing) return baseTick;
     return baseTick + (performance.now() - baseAt) * rate;
@@ -116,17 +120,18 @@ export function createHighway(canvas, opts = {}) {
     // плавное движение: при игре — сразу за плеером, при перемотке и в «Жди меня» — подъезд
     const target = currentTick();
     const jump = Math.abs(target - shownTick);
-    shownTick = playing && waitTick == null && jump < TPQ ? target : shownTick + (target - shownTick) * 0.18;
+    shownTick = scrub != null || (playing && waitTick == null && jump < TPQ) ? target : shownTick + (target - shownTick) * 0.18;
     if (Math.abs(target - shownTick) < 1) shownTick = target;
     const cur = shownTick;
 
     const NEXT_H = 52, showNext = H >= 230 && events.length > 0;
     const padT = 22, padB = showNext ? NEXT_H + 22 : 14, labelW = 26, hitX = labelW + 34;
+    hitAt = hitX;
     const laneH = (H - padT - padB) / lanes;
     const laneY = (i) => padT + laneH * (i + 0.5);
-    const ppt = HW_SPEEDS[speed].pxs / ((origTempo / 60) * TPQ);
+    ppt = HW_SPEEDS[speed].pxs / ((origTempo / 60) * TPQ);
     const xOf = (tick) => hitX + (tick - cur) * ppt;
-    const r = Math.max(11, Math.min(19, laneH * 0.46));
+    const r = Math.max(8, Math.min(19, laneH * 0.48));
 
     // струны и подписи
     ctx.font = `600 12px Inter, system-ui, sans-serif`;
@@ -147,6 +152,12 @@ export function createHighway(canvas, opts = {}) {
         if (x < hitX - 40 || x > W) continue;
         ctx.beginPath(); ctx.moveTo(x, padT - 6); ctx.lineTo(x, H - padB + 6); ctx.stroke();
       }
+    }
+    if (loop) {
+      const x1 = Math.max(labelW + 4, xOf(loop.startTick)), x2 = Math.min(W, xOf(loop.endTick));
+      if (x2 > x1) { ctx.fillStyle = 'rgba(200,242,90,0.07)'; ctx.fillRect(x1, 0, x2 - x1, H - padB + 10); }
+      ctx.strokeStyle = 'rgba(200,242,90,0.55)'; ctx.lineWidth = 2;
+      for (const t of [loop.startTick, loop.endTick]) { const x = xOf(t); if (x > labelW + 4 && x < W) { ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, H - padB + 10); ctx.stroke(); } }
     }
     // линия удара
     const hitBottom = H - padB + 10;
@@ -270,7 +281,7 @@ export function createHighway(canvas, opts = {}) {
       for (const n of e.notes) {
         if (n.dot) continue;
         const y = laneY(n.lane);
-        const nr = Math.max(10, Math.min(r, roomOf(k, n) / 2 - 1));
+        const nr = Math.max(Math.min(10, r), Math.min(r, roomOf(k, n) / 2 - 1));
         const fill = colorOf(e, n);
         const alpha = past ? (hits.has(e.tick) ? 0.55 : 0.35) : 1;
         ctx.globalAlpha = alpha;
@@ -362,23 +373,48 @@ export function createHighway(canvas, opts = {}) {
       ctx.textBaseline = 'middle';
     }
     ctx.font = '500 11px Inter, system-ui, sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(242,243,245,0.45)';
-    ctx.fillText('лента · ' + HW_SPEEDS[speed].name, W - 12, 12);
     ctx.textAlign = 'center';
     raf = requestAnimationFrame(draw);
   }
 
-  // нажатие на ленту — сменить скорость
-  canvas.addEventListener('click', () => {
+  // палец по ленте — перемотка, короткое нажатие — onTap(тик под пальцем)
+  let down = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    down = { x: e.clientX, tick: shownTick, moved: false };
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!down || !events.length) return;
+    const dx = e.clientX - down.x;
+    if (!down.moved) {
+      if (Math.abs(dx) < 8) return;
+      if (opts.canScrub && !opts.canScrub()) { down = null; return; }
+      down.moved = true;
+      if (opts.onScrub) opts.onScrub('start', shownTick);
+    }
+    const last = track.score.masterBars[track.score.masterBars.length - 1];
+    scrub = Math.max(0, Math.min(last.start + last.calculateDuration() - 1, down.tick - dx / ppt));
+    if (opts.onScrub) opts.onScrub('move', scrub);
+  });
+  const up = (e) => {
+    if (!down) return;
+    const d = down; down = null;
+    if (d.moved) { const t = scrub; scrub = null; baseTick = t; baseAt = performance.now(); if (opts.onScrub) opts.onScrub('end', t); }
+    else if (e.type === 'pointerup' && opts.onTap) opts.onTap(shownTick + (e.clientX - canvas.getBoundingClientRect().left - hitAt) / ppt);
+  };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  function cycleSpeed() {
     speed = (speed + 1) % HW_SPEEDS.length;
     if (opts.onSpeed) opts.onSpeed(speed, HW_SPEEDS[speed].name);
-  });
+  }
 
   function show(v) {
     on = v;
     if (on && !raf) { shownTick = currentTick(); raf = requestAnimationFrame(draw); }
   }
 
-  return { tick: () => (!playing ? baseTick : baseTick + (performance.now() - baseAt) * rate), tickRate: () => rate, setTrack, position, wait, stopWait, mark, clearMarks, show, get on() { return on; } };
+  return { tick: () => (!playing ? baseTick : baseTick + (performance.now() - baseAt) * rate), tickRate: () => rate, setTrack, position, wait, stopWait, mark, clearMarks, show, cycleSpeed, setLoop: (r) => { loop = r; }, get speedName() { return HW_SPEEDS[speed].name; }, get on() { return on; } };
 }
 
 function roundRect(ctx, x, y, w, h, r) {
