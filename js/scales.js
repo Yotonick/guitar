@@ -161,6 +161,8 @@ export function initScales({ store, toast, onPlay }) {
   const tempo = () => (tempos[tKey()] ||= { bpm: 60, best: 0 });
   const saveTempo = () => store.set('scalesTempo', tempos);
 
+  const setup = $('#sc-setup');
+  setup.addEventListener('toggle', () => { if (setup.open) renderControls(); }); // прокрутить ряды к выбранному
   let notes = [], seq = [], cur = -1;
 
   function chipRow(box, items, isOn, onPick) {
@@ -176,7 +178,7 @@ export function initScales({ store, toast, onPlay }) {
     document.querySelectorAll('.tech-only').forEach((x) => x.classList.toggle('hidden', !isTech()));
     el.mode.querySelectorAll('button').forEach((b) => { b.classList.toggle('on', b.dataset.v === st.mode); b.onclick = () => { stop(); st.mode = b.dataset.v; update(); }; });
     el.tech.innerHTML = TECH.map((g) => `<div class="label">${g.group}</div><div class="genres">${g.list.map((t) => `<button data-v="${t.id}"${t.id === st.tech ? ' class="on"' : ''}>${t.name}</button>`).join('')}</div>`).join('');
-    el.tech.querySelectorAll('button').forEach((b) => (b.onclick = () => { stop(); st.tech = b.dataset.v; update(); }));
+    el.tech.querySelectorAll('button').forEach((b) => (b.onclick = () => { stop(); st.tech = b.dataset.v; setup.open = false; update(); }));
     el.tip.textContent = getTech(st.tech).tip;
     chipRow(el.roots, NOTE_NAMES.map((n, i) => ({ label: n, v: i })), (it) => it.v === st.root, (it) => { st.root = it.v; update(); });
     chipRow(el.tune, TUNES.map((t) => ({ label: t.name, v: t.id })), (it) => it.v === st.tuning, (it) => { st.tuning = it.v; update(); });
@@ -193,6 +195,9 @@ export function initScales({ store, toast, onPlay }) {
     el.pats.innerHTML = PATTERNS.map((p) => `<button data-v="${p.id}"${p.id === st.pattern ? ' class="on"' : ''}>${p.name}</button>`).join('');
     el.pats.querySelectorAll('button').forEach((b) => (b.onclick = () => { st.pattern = b.dataset.v; update(); }));
     el.sound.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.sound));
+    // настройки свёрнуты: что выбрано, видно одной строкой
+    $('#sc-sum').textContent = isTech() ? getTech(st.tech).name : `${NOTE_NAMES[st.root]} ${sc.name.toLowerCase()}`;
+    $('#sc-sum2').textContent = isTech() ? getTuning(st.tuning).name : `${st.pos ? 'Позиция ' + st.pos : 'Весь гриф'}, ${getPattern(st.pattern).name.toLowerCase()}, ${getTuning(st.tuning).name}`;
     const d = dailyPick(), ds = getScale(d.scale);
     el.daily.querySelector('.sc-daily-what').textContent =
       `${NOTE_NAMES[d.root]} ${ds.name.toLowerCase()} · позиция ${d.pos} · ${getPattern(d.pattern).name.toLowerCase()}`;
@@ -348,6 +353,7 @@ export function initScales({ store, toast, onPlay }) {
   $('#sc-dirty').onclick = () => { setBpm(tempo().bpm - 5); toast(`Сбавили до ${tempo().bpm} bpm — сначала чистота`, 1600); };
   el.daily.querySelector('button').onclick = () => {
     Object.assign(st, dailyPick(), { mode: 'scale' });
+    setup.open = false;
     update();
     toast('Упражнение дня выбрано', 1200);
   };

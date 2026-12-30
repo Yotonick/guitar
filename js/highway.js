@@ -123,7 +123,7 @@ export function createHighway(canvas, opts = {}) {
     if (Math.abs(target - shownTick) < 1) shownTick = target;
     const cur = shownTick;
 
-    const NEXT_H = 52, showNext = H >= 230 && events.length > 0;
+    const NEXT_H = 52, showNext = H >= 230 && (!opts.showNext || opts.showNext()) && events.length > 0;
     const padT = 22, padB = showNext ? NEXT_H + 22 : 14, labelW = 26, hitX = labelW + 34;
     hitAt = hitX;
     const laneH = (H - padT - padB) / lanes;
