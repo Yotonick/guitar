@@ -1,6 +1,6 @@
 // Приложение открывается без интернета. Код: сначала сеть, при обрыве — сохранённая копия.
 // Звуки и песни хранят сами sounds.js и data.js, здесь их не трогаем.
-const CACHE = 'guitar-shell-3';
+const CACHE = 'guitar-shell-4';
 const SHELL = [
   './', 'config.js', 'manifest.webmanifest', 'css/style.css', 'icons/icon-192.png',
   ...['amp', 'app', 'data', 'drummap', 'fretboard', 'gpscore', 'highway', 'jam', 'leadai', 'lesson', 'practice', 'progress', 'riff', 'riffai', 'scales', 'songmap', 'songpick', 'sounds', 'technique', 'texfix', 'texttab', 'theme', 'timeline', 'tuner', 'tunings', 'video', 'wake'].map((f) => `js/${f}.js`),

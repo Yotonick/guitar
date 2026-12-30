@@ -95,10 +95,10 @@ $$('.sheet').forEach((sh) => {
 });
 // кнопка «Назад» в шапке Telegram закрывает шторку или тренажёр
 if (tg && tg.BackButton) {
-  const shown = () => !$('#sheet-bg').classList.contains('hidden') || currentView === 'scales';
+  const shown = () => !$('#sheet-bg').classList.contains('hidden') || currentView === 'scales' || currentView === 'riff';
   new MutationObserver(() => (shown() ? tg.BackButton.show() : tg.BackButton.hide()))
     .observe($('#app').parentElement, { subtree: true, attributes: true, attributeFilter: ['class'] });
-  tg.BackButton.onClick(() => { if (!$('#sheet-bg').classList.contains('hidden')) { closeSheet(); closeDrawers(); } else if (currentView === 'scales') showView('riff'); });
+  tg.BackButton.onClick(() => { if (!$('#sheet-bg').classList.contains('hidden')) { closeSheet(); closeDrawers(); } else showView('train'); });
 }
 $('#sheet-bg').addEventListener('click', () => { closeSheet(); closeDrawers(); });
 
@@ -128,9 +128,10 @@ function showView(name) {
   if ((name === 'tuner' || name === 'scales') && api && api.playerState === 1) api.pause();
   currentView = name;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-  const tab = name === 'scales' ? 'riff' : name; // тренажёр живёт внутри «Рифф»
+  const tab = name === 'scales' || name === 'riff' ? 'train' : name; // тренажёр и рифф живут в «Занятиях»
   $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.view === tab));
   if (name === 'songs') renderSongs();
+  if (name === 'train') renderTrain();
 }
 $$('#tabbar button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
 
@@ -139,7 +140,8 @@ $('#btn-scales').onclick = () => {
   if (!scales) scales = initScales({ store, toast, onPlay: (on) => keepAwake('scales', on) });
   showView('scales');
 };
-$('#sc-back').onclick = () => showView('riff');
+$('#sc-back').onclick = $('#riff-back').onclick = () => showView('train');
+$('#btn-riff').onclick = () => showView('riff');
 
 /* ---------- Выбор строя (общий) ---------- */
 function pickTuning({ title, current, includeAuto, includeCustom, onPick }) {
@@ -405,8 +407,8 @@ function onSilence() {
     gaugeWrap.classList.remove('in-tune');
     $('#note-hint').textContent = ' ';
     $('#note-hint').className = 'hint';
-    $('#note-big').textContent = '—'; $('#note-big').classList.add('idle');
-    $('#note-hz').textContent = 'Сыграй открытую струну';
+    $('#note-big').textContent = ''; $('#note-big').classList.add('idle');
+    $('#note-hz').textContent = tuner.listening ? 'Сыграй открытую струну' : 'Нажми «Слушать» и сыграй струну';
     setLiveActive(-1);
   }
 }
@@ -456,8 +458,8 @@ function stopListening() {
   tuner.angle = 0; drawNeedle();
   setNeedleLive(false);
   gaugeWrap.classList.remove('in-tune');
-  $('#note-big').textContent = '—'; $('#note-big').classList.add('idle');
-  $('#note-hz').textContent = 'Сыграй открытую струну';
+  $('#note-big').textContent = ''; $('#note-big').classList.add('idle');
+  $('#note-hz').textContent = tuner.listening ? 'Сыграй открытую струну' : 'Нажми «Слушать» и сыграй струну';
   $('#note-hint').textContent = ' ';
   setLiveActive(-1);
 }
@@ -585,26 +587,6 @@ function renderSongs() {
   const box = $('#songs-content');
   box.innerHTML = '';
   if (!getApiBase()) box.append(noApiBox());
-  if (!workout.on) {
-    const c = woCfg(), w = document.createElement('div');
-    w.className = 'card-row';
-    w.innerHTML = `<button class="workout-card"><span><b>Тренировка на сегодня</b><small>${c.min} минут: ${c.on.map((k) => WO_STAGES[k][0].toLowerCase()).join(', ')}</small></span><i>▶</i></button>
-      <button class="cfg" aria-label="Настроить тренировку"><svg viewBox="0 0 24 24" class="ic"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>`;
-    $('.workout-card', w).onclick = startWorkout;
-    $('.cfg', w).onclick = openWorkoutCfg;
-    const p = document.createElement('button');
-    p.className = 'workout-card pick-card';
-    p.innerHTML = '<span><b>Что выучить?</b><small>Случайная песня по жанру или твоим группам</small></span><i>⚄</i>';
-    p.onclick = openPick;
-    box.append(w, p);
-  }
-  const recent = store.get('searches', []);
-  if (recent.length) {
-    const c = document.createElement('div');
-    c.className = 'chips recent';
-    recent.forEach((q) => { const b = document.createElement('button'); b.className = 'chip'; b.textContent = q; b.onclick = () => { $('#search-input').value = q; runSearch(); }; c.append(b); });
-    box.append(c);
-  }
   const own = songsTab[0] === 'l' && /^l\d+$/.test(songsTab) ? l.lists[+songsTab.slice(1)] : null;
   const list = own ? own.songs : songsTab === 'fav' ? favorites.list() : songsTab === 'recent' ? history.list()
     : Object.values(l.status).filter((x) => x.st === songsTab).sort((a, b) => b.at - a.at);
@@ -690,7 +672,22 @@ async function runSearch() {
     $('button', box).onclick = runSearch;
   }
 }
+// недавние запросы — подсказка к пустому полю, а не часть экрана
+function drawRecent() {
+  const box = $('#recent-q'), inp = $('#search-input'), list = store.get('searches', []);
+  box.innerHTML = '';
+  list.forEach((q) => {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.textContent = q;
+    b.addEventListener('pointerdown', (e) => e.preventDefault()); // иначе поле потеряет фокус раньше нажатия
+    b.onclick = () => { inp.value = q; runSearch(); drawRecent(); };
+    box.append(b);
+  });
+  box.classList.toggle('hidden', !list.length || !!inp.value || document.activeElement !== inp);
+}
+['focus', 'blur', 'input'].forEach((ev) => $('#search-input').addEventListener(ev, drawRecent));
 $('#search-input').addEventListener('input', (e) => { if (!e.target.value) renderSongs(); });
+$('#btn-dice').onclick = $('#btn-pick').onclick = () => openPick();
 
 function openSettings() {
   openSheet('Настройки', (body) => {
@@ -1115,17 +1112,18 @@ $('#chip-count').onclick = (e) => {
   e.currentTarget.classList.toggle('on', on);
   if (api) api.countInVolume = on ? 1 : 0;
 };
-$('#chip-view').onclick = (e) => {
+function setNotes(on) { // под табами показать ещё и ноты
+  const mode = on ? 'scoretab' : 'tab';
+  if (viewMode === mode) return;
+  viewMode = mode;
   if (!api) return;
-  viewMode = viewMode === 'tab' ? 'scoretab' : 'tab';
-  $('span', e.currentTarget).textContent = viewMode === 'tab' ? 'Вид: табы' : 'Вид: ноты и табы';
-  api.settings.display.staveProfile = viewMode === 'tab' ? window.alphaTab.StaveProfile.Tab : window.alphaTab.StaveProfile.ScoreTab;
+  api.settings.display.staveProfile = on ? window.alphaTab.StaveProfile.ScoreTab : window.alphaTab.StaveProfile.Tab;
   api.updateSettings();
-  api.render();
-};
+  if (curScore) api.render();
+}
 
 /* Цикл: сразу берёт текущий такт, границы двигаются кнопками или нажатием на такт (на ленте и в табах) */
-const loop = { on: false, a: 0, b: 0, tick: 0, edit: false, taps: 0 }; // edit — ждём нажатий на первый и последний такт, tick — какое из повторений такта взять
+const loop = { on: false, a: 0, b: 0, tick: 0, edit: false, taps: 0, part: false }; // edit — ждём нажатий на первый и последний такт, tick — какое из повторений такта взять, part — выбран частью на карте
 const barAt = (tick) => playOrder(curScore)[orderAt(curScore, tick)].bar;
 function applyLoop() {
   if (!api || !curScore) return;
@@ -1134,11 +1132,15 @@ function applyLoop() {
   api.isLooping = loop.on || trainer.on || !!(curSong && curSong.jam);
   hw.setLoop(r);
   $('#btn-loop').classList.toggle('on', loop.on);
-  $('#loop-bar').classList.toggle('hidden', !loop.on);
+  const bar = loop.on && !loop.part; // часть песни подсвечена на самой карте, строка с тактами не нужна
+  $('#loop-bar').classList.toggle('hidden', !bar);
+  $('#view-player').classList.toggle('looping', bar);
+  markLooped();
   $('#loop-a').textContent = loop.a + 1;
   $('#loop-b').textContent = loop.b + 1;
 }
-function setLoop(a, b) {
+function setLoop(a, b, part = false) {
+  loop.part = part;
   const last = curScore.masterBars.length - 1;
   if (!loop.on) loop.tick = api.tickPosition;
   loop.on = true;
@@ -1161,6 +1163,7 @@ function clearLoop() {
 $('#btn-loop').onclick = () => {
   if (!api || !curScore) return toast('Сначала открой песню');
   if (lesson.on) return stopLesson();
+  if (loop.on && loop.part) { loop.part = false; return applyLoop(); } // подправить границы
   if (loop.on) { clearLoop(); resyncModes(); return; }
   const i = barAt(api.tickPosition);
   loop.edit = true; loop.taps = 0;
@@ -1173,7 +1176,7 @@ const nudge = (id, da, db) => ($(id).onclick = () => {
   setLoop(da > 0 ? Math.min(a, loop.b) : a, db < 0 ? Math.max(b, loop.a) : b);
 });
 nudge('#loop-am', -1, 0); nudge('#loop-ap', 1, 0); nudge('#loop-bm', 0, -1); nudge('#loop-bp', 0, 1);
-$('#loop-x').onclick = () => $('#btn-loop').click();
+$('#loop-x').onclick = () => { if (lesson.on) return stopLesson(); clearLoop(); resyncModes(); };
 
 // сменили дорожку или цикл: «Жди меня» и «Играй вместе» пересобирают ноты
 function resyncModes() {
@@ -1286,6 +1289,7 @@ const hw = createHighway($('#highway canvas'), {
   speed: store.get('hwSpeed', 1),
   onSpeed: (i, name) => { store.set('hwSpeed', i); $('#lane-speed span').textContent = 'Лента: ' + name; },
   canScrub: () => !together.on,
+  showNext: () => !fretsShown(), // гриф и так показывает следующую ноту
   onTap: (tick) => {
     if (!api || !curScore) return;
     if (loop.on && loop.edit) return pickLoopBar(barAt(tick), tick);
@@ -1300,6 +1304,7 @@ const hw = createHighway($('#highway canvas'), {
     if (scrubPlay) api.play();
   },
 });
+const fretsShown = () => { const c = $('#stage').classList; return c.contains('with-frets') && !c.contains('low') && !orig.on; };
 $('#lane-speed span').textContent = 'Лента: ' + hw.speedName;
 $('#lane-speed').onclick = () => hw.cycleSpeed();
 let hwTempo = 120;
@@ -1311,12 +1316,13 @@ if (window.ResizeObserver) new ResizeObserver(([e]) => $('#stage').classList.tog
 function setHighway(on) {
   store.set('hw', on);
   $('#highway').classList.toggle('hidden', !on);
-  $$('#view-seg button').forEach((b) => b.classList.toggle('on', (b.dataset.v === 'lane') === on));
+  const cur = on ? 'lane' : viewMode === 'tab' ? 'tabs' : 'notes';
+  $$('#view-seg button').forEach((b) => b.classList.toggle('on', b.dataset.v === cur));
   $('#stage').classList.toggle('lane', on);
   if (on && renderedTrack) hw.setTrack(renderedTrack);
   hw.show(on);
 }
-$$('#view-seg button').forEach((b) => b.addEventListener('click', () => setHighway(b.dataset.v === 'lane')));
+$$('#view-seg button').forEach((b) => b.addEventListener('click', () => { if (b.dataset.v !== 'lane') setNotes(b.dataset.v === 'notes'); setHighway(b.dataset.v === 'lane'); }));
 setHighway(store.get('hw', true));
 
 /* ---------- Режим «Жди меня» ----------
@@ -2163,9 +2169,17 @@ syncTempoUi();
 renderRiffs();
 
 
+// настройки риффа свёрнуты: главное видно строкой
+{
+  const sum = () => { $('#riff-sum').textContent = [riffState.mode === 'ai' ? 'ИИ' : 'простой', 'темп ' + $('#tempo-val').textContent.trim(), $('#bars-chips .on').textContent === '8' ? '8 тактов' : '4 такта', $('#riff-tuning').textContent.trim() === 'Как в жанре' ? 'строй жанра' : $('#riff-tuning').textContent.trim()].join(', '); };
+  sum();
+  new MutationObserver(sum).observe($('#riff-setup .fields'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+  $('#riff-mode').addEventListener('click', sum);
+}
+
 /* ---------- Новые кнопки плеера ---------- */
-$('#btn-more').addEventListener('click', () => openDrawer('#more-sheet'));
-$('#btn-practice').addEventListener('click', () => { drawToday(); openDrawer('#practice-sheet'); });
+$('#btn-more').addEventListener('click', () => { $('#more-src').classList.toggle('hidden', !$('#more-src .tile:not(.hidden)')); openDrawer('#more-sheet'); });
+$('#btn-practice').addEventListener('click', () => openDrawer('#practice-sheet'));
 $('#btn-inputs').addEventListener('click', () => { closeDrawers(); openInputs(); });
 // после выбора в шторке — закрыть её («Табы» и скорость ленты оставляют открытой, чтобы видеть результат)
 ['#btn-stop', '#chip-count', '#chip-wait', '#chip-together', '#chip-trainer'].forEach((id) =>
@@ -2214,17 +2228,40 @@ function refreshMap() {
   $('#role-btn span').textContent = r ? ROLE_NAMES[r] : (renderedTrack && renderedTrack.name) || 'Дорожка';
   const box = $('#songmap');
   box.classList.toggle('hidden', map.sections.length < 2);
+  $('#view-player').classList.toggle('has-map', map.sections.length >= 2);
   box.innerHTML = map.sections.map((s, i) => `<button data-i="${i}" class="${s.kind}" style="flex-grow:${s.b - s.a + 1};--h:${(0.22 + 0.78 * s.hard).toFixed(2)}" aria-label="${esc(s.name)}, такты ${s.a + 1}–${s.b + 1}"><span>${esc(s.name)}</span></button>`).join('') + '<i></i>';
   $$('button', box).forEach((b) => (b.onclick = () => {
     const s = map.sections[+b.dataset.i];
     if (loop.on && loop.a === s.a && loop.b === s.b) { clearLoop(); resyncModes(); return toast('Цикл выключен', 1000); }
     stopLesson();
     loop.edit = false;
-    setLoop(s.a, s.b);
+    setLoop(s.a, s.b, true);
     if (!practice.on) api.tickPosition = api.playbackRange.startTick;
     toast(`${s.name} по кругу: ${barsText(s.a, s.b)}`, 1800);
   }));
+  markLooped();
   onMapPosition(api ? api.tickPosition : 0);
+}
+function markLooped() { $$('#songmap button').forEach((b, i) => { const s = map.sections[i]; b.classList.toggle('looped', !!s && loop.on && loop.a <= s.a && loop.b >= s.b); }); }
+// карта заменяет ползунок: ведёшь пальцем — перематываешь, нажимаешь — часть идёт по кругу
+{
+  const box = $('#songmap');
+  let x0 = null, moved = false;
+  const seekTo = (x) => {
+    const r = box.getBoundingClientRect(), n = curScore.masterBars.length;
+    const p = Math.max(0, Math.min(n - 0.001, ((x - r.left) / r.width) * n)), i = Math.floor(p);
+    const t = rangeOf(curScore, i, i, api.tickPosition);
+    api.tickPosition = Math.round(t.startTick + (p - i) * (t.endTick - t.startTick));
+  };
+  box.addEventListener('pointerdown', (e) => { x0 = e.clientX; moved = false; });
+  box.addEventListener('pointermove', (e) => {
+    if (x0 == null || !curScore) return;
+    if (!moved && Math.abs(e.clientX - x0) < 8) return;
+    if (!moved) { moved = true; box.setPointerCapture(e.pointerId); if (loop.on) { clearLoop(); resyncModes(); } }
+    seekTo(e.clientX);
+  });
+  ['pointerup', 'pointercancel'].forEach((ev) => box.addEventListener(ev, () => { x0 = null; }));
+  box.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
 }
 let mapSec = -1;
 function onMapPosition(tick) {
@@ -2390,6 +2427,13 @@ function workoutSteps() {
   });
   return steps;
 }
+function renderTrain() {
+  const c = woCfg();
+  $('#wo-plan').textContent = `${c.min} минут: ${c.on.map((k) => WO_STAGES[k][0].toLowerCase()).join(', ')}`;
+  drawToday();
+}
+$('#wo-start').onclick = () => startWorkout();
+$('#wo-cfg').onclick = () => openWorkoutCfg();
 function openWorkoutCfg() {
   openSheet('Тренировка', (body) => {
     const draw = () => {
@@ -2397,12 +2441,12 @@ function openWorkoutCfg() {
       body.innerHTML = `<h3>Сколько минут</h3><div class="seg">${[5, 15, 30, 60].map((m) => `<button data-m="${m}"${m === c.min ? ' class="on"' : ''}>${m}</button>`).join('')}</div>
         <h3>Что в неё входит</h3><div class="wrap">${Object.entries(WO_STAGES).map(([k, v]) => `<button class="chip${c.on.includes(k) ? ' on' : ''}" data-k="${k}">${v[0]}</button>`).join('')}</div>
         <div class="plan">${workoutSteps().map((s) => `<span>${esc(s.name)}</span><span>${s.min} мин</span>`).join('')}</div><button class="primary">Начать</button>`;
-      $$('[data-m]', body).forEach((b) => (b.onclick = () => { store.set('workoutCfg', { ...c, min: +b.dataset.m }); draw(); }));
+      $$('[data-m]', body).forEach((b) => (b.onclick = () => { store.set('workoutCfg', { ...c, min: +b.dataset.m }); draw(); renderTrain(); }));
       $$('[data-k]', body).forEach((b) => (b.onclick = () => {
         const has = c.on.includes(b.dataset.k);
         if (has && c.on.length === 1) return toast('Оставь хотя бы один этап', 1500);
         store.set('workoutCfg', { ...c, on: Object.keys(WO_STAGES).filter((k) => (k === b.dataset.k ? !has : c.on.includes(k))) });
-        draw();
+        draw(); renderTrain();
       }));
       $('.primary', body).onclick = () => { closeSheet(); startWorkout(); };
     };
@@ -2444,7 +2488,7 @@ function stopWorkout(done) {
   $('#workout').classList.add('hidden');
   if (scales) scales.stop();
   if (done) { stopLesson(); if (api) api.pause(); toast(`Тренировка готова! ${streak() > 1 ? streak() + ' ' + plural(streak(), 'день', 'дня', 'дней') + ' подряд' : 'Возвращайся завтра'} 🔥`, 4000); }
-  if (currentView === 'songs') renderSongs();
+  if (currentView === 'train') renderTrain();
 }
 $('#wo-next').onclick = nextWorkout;
 $('#wo-close').onclick = () => stopWorkout(false);
