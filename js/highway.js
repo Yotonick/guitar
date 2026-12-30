@@ -2,6 +2,9 @@
 // Мячик прыгает дугой от ноты к ноте, пунктирные дуги заранее показывают следующие ноты.
 // Позиция берётся из плеера (тики) и сглаживается между событиями; в «Жди меня» лента плавно подъезжает к ноте.
 
+import { C } from './theme.js';
+import { eachBeat, playOrder } from './timeline.js';
+
 const COLORS = ['#FF8A7A', '#FFC35A', '#F2E36B', '#8EE08A', '#6EC3F2', '#B49BFF', '#E59BC8', '#A9B4C2'];
 // скорость ленты — пикселей за секунду песни (на медленной скорости плеера лента тоже медленнее)
 export const HW_SPEEDS = [{ name: 'медленно', pxs: 120 }, { name: 'средне', pxs: 180 }, { name: 'быстро', pxs: 260 }];
@@ -33,26 +36,22 @@ export function createHighway(canvas, opts = {}) {
     lanes = Math.max(4, tun.length || 6);
     // tunings[0] — верхняя (тонкая) струна
     laneNames = tun.map((m) => NAMES[((m % 12) + 12) % 12]);
-    for (const bar of staff.bars) {
-      const voice = bar.voices[0];
-      if (!voice) continue;
-      for (const beat of voice.beats) {
-        if (beat.isRest || !beat.notes || !beat.notes.length) continue;
-        const notes = beat.notes.filter((n) => !n.isTieDestination).map((n) => {
-          const lane = lanes - n.string;
-          const to = (m) => (m && m.beat ? { tick: m.beat.absolutePlaybackStart, lane: lanes - m.string, fret: m.fret } : null);
-          return {
-            lane, fret: n.fret, dead: n.isDead,
-            pm: n.isPalmMute, vib: n.vibrato > 0, harm: n.harmonicType > 0,
-            bend: n.hasBend && n.maxBendPoint ? n.maxBendPoint.value / 4 : 0, // в тонах: 1 = целый тон
-            slideOut: n.slideOutType || 0, slideIn: n.slideInType || 0, slideTo: to(n.slideTarget),
-            hp: n.isHammerPullOrigin ? to(n.hammerPullDestination) : null,
-          };
-        });
-        if (!notes.length) continue;
-        events.push({ tick: beat.absolutePlaybackStart, dur: beat.playbackDuration, notes, top: Math.min(...notes.map((n) => n.lane)), pm: notes.every((n) => n.pm) });
-      }
-    }
+    eachBeat(t, (beat, tick, shift) => {
+      if (beat.isRest || !beat.notes || !beat.notes.length) return;
+      const notes = beat.notes.filter((n) => !n.isTieDestination).map((n) => {
+        const lane = lanes - n.string;
+        const to = (m) => (m && m.beat ? { tick: m.beat.absolutePlaybackStart + shift, lane: lanes - m.string, fret: m.fret } : null);
+        return {
+          lane, fret: n.fret, dead: n.isDead,
+          pm: n.isPalmMute, vib: n.vibrato > 0, harm: n.harmonicType > 0,
+          bend: n.hasBend && n.maxBendPoint ? n.maxBendPoint.value / 4 : 0, // в тонах: 1 = целый тон
+          slideOut: n.slideOutType || 0, slideIn: n.slideInType || 0, slideTo: to(n.slideTarget),
+          hp: n.isHammerPullOrigin ? to(n.hammerPullDestination) : null,
+        };
+      });
+      if (!notes.length) return;
+      events.push({ tick, dur: beat.playbackDuration, notes, top: Math.min(...notes.map((n) => n.lane)), pm: notes.every((n) => n.pm) });
+    });
     events.sort((a, b) => a.tick - b.tick);
     let prevKey = '', prevTick = -1e9;
     for (const e of events) {
@@ -147,7 +146,7 @@ export function createHighway(canvas, opts = {}) {
     // такты (тонкие вертикальные линии)
     if (track && track.score) {
       ctx.strokeStyle = 'rgba(242,243,245,0.08)'; ctx.lineWidth = 1;
-      for (const mb of track.score.masterBars) {
+      for (const mb of playOrder(track.score)) {
         const x = xOf(mb.start);
         if (x < hitX - 40 || x > W) continue;
         ctx.beginPath(); ctx.moveTo(x, padT - 6); ctx.lineTo(x, H - padB + 6); ctx.stroke();
@@ -155,15 +154,15 @@ export function createHighway(canvas, opts = {}) {
     }
     if (loop) {
       const x1 = Math.max(labelW + 4, xOf(loop.startTick)), x2 = Math.min(W, xOf(loop.endTick));
-      if (x2 > x1) { ctx.fillStyle = 'rgba(200,242,90,0.07)'; ctx.fillRect(x1, 0, x2 - x1, H - padB + 10); }
-      ctx.strokeStyle = 'rgba(200,242,90,0.55)'; ctx.lineWidth = 2;
+      if (x2 > x1) { ctx.fillStyle = `rgba(${C.rgb},0.07)`; ctx.fillRect(x1, 0, x2 - x1, H - padB + 10); }
+      ctx.strokeStyle = `rgba(${C.rgb},0.55)`; ctx.lineWidth = 2;
       for (const t of [loop.startTick, loop.endTick]) { const x = xOf(t); if (x > labelW + 4 && x < W) { ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, H - padB + 10); ctx.stroke(); } }
     }
     // линия удара
     const hitBottom = H - padB + 10;
-    ctx.fillStyle = 'rgba(200,242,90,0.10)';
+    ctx.fillStyle = `rgba(${C.rgb},0.10)`;
     ctx.fillRect(hitX - r - 2, 4, (r + 2) * 2, hitBottom - 4);
-    ctx.strokeStyle = 'rgba(200,242,90,0.85)'; ctx.lineWidth = 2;
+    ctx.strokeStyle = `rgba(${C.rgb},0.85)`; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(hitX, 4); ctx.lineTo(hitX, hitBottom); ctx.stroke();
 
     if (!events.length) { raf = requestAnimationFrame(draw); return; }
@@ -253,7 +252,7 @@ export function createHighway(canvas, opts = {}) {
     const now = performance.now();
     let kEnd = i0;
     while (kEnd < events.length && xOf(events[kEnd].tick) - r <= W) kEnd++;
-    const colorOf = (e, n) => (hits.has(e.tick) ? '#C8F25A' : misses.has(e.tick) ? '#FF6B5B' : COLORS[n.lane % COLORS.length]);
+    const colorOf = (e, n) => (hits.has(e.tick) ? C.hit : misses.has(e.tick) ? '#FF6B5B' : COLORS[n.lane % COLORS.length]);
     // расстояние до соседей с цифрами на той же струне — чтобы кружки не наезжали
     const roomOf = (k, n) => {
       let room = 1e9;
@@ -292,12 +291,12 @@ export function createHighway(canvas, opts = {}) {
         }
         if (e.tick === flashTick && now - flashAt < 350) {
           const f = (now - flashAt) / 350;
-          ctx.globalAlpha = (1 - f) * 0.6; ctx.strokeStyle = flashKind === 'hit' ? '#C8F25A' : '#FF6B5B'; ctx.lineWidth = 3;
+          ctx.globalAlpha = (1 - f) * 0.6; ctx.strokeStyle = flashKind === 'hit' ? C.hit : '#FF6B5B'; ctx.lineWidth = 3;
           ctx.beginPath(); ctx.arc(x, y, nr + 4 + f * 14, 0, Math.PI * 2); ctx.stroke();
           ctx.globalAlpha = alpha;
         }
         // тёмная обводка отделяет наехавшие кружки
-        ctx.fillStyle = '#17181B';
+        ctx.fillStyle = C.bg;
         ctx.beginPath();
         if (n.harm) { ctx.moveTo(x, y - nr * 1.15 - 2); ctx.lineTo(x + nr * 1.15 + 2, y); ctx.lineTo(x, y + nr * 1.15 + 2); ctx.lineTo(x - nr * 1.15 - 2, y); ctx.closePath(); }
         else ctx.arc(x, y, nr + 2, 0, Math.PI * 2);
@@ -339,7 +338,7 @@ export function createHighway(canvas, opts = {}) {
       const lift = Math.min(70, 16 + span * ppt * 0.25);
       const by = y1 + (y2 - y1) * u - lift * 4 * u * (1 - u);
       ctx.fillStyle = '#F2F3F5';
-      ctx.shadowColor = 'rgba(200,242,90,0.8)'; ctx.shadowBlur = 10;
+      ctx.shadowColor = `rgba(${C.rgb},0.8)`; ctx.shadowBlur = 10;
       ctx.beginPath(); ctx.arc(hitX, Math.max(5, by), 5, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
     }
@@ -348,7 +347,7 @@ export function createHighway(canvas, opts = {}) {
     // строка «Дальше»: ближайшие лады крупно — читается, даже когда на ленте тесно
     if (showNext) {
       const y0 = H - NEXT_H - 10, x0 = 10, w0 = W - 20;
-      ctx.fillStyle = '#1F2024';
+      ctx.fillStyle = C.bar;
       roundRect(ctx, x0, y0, w0, NEXT_H, 14); ctx.fill();
       ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillStyle = '#8E9199'; ctx.font = '500 12px Inter, system-ui, sans-serif';
@@ -392,8 +391,8 @@ export function createHighway(canvas, opts = {}) {
       down.moved = true;
       if (opts.onScrub) opts.onScrub('start', shownTick);
     }
-    const last = track.score.masterBars[track.score.masterBars.length - 1];
-    scrub = Math.max(0, Math.min(last.start + last.calculateDuration() - 1, down.tick - dx / ppt));
+    const order = playOrder(track.score);
+    scrub = Math.max(0, Math.min(order[order.length - 1].end - 1, down.tick - dx / ppt));
     if (opts.onScrub) opts.onScrub('move', scrub);
   });
   const up = (e) => {
@@ -414,7 +413,7 @@ export function createHighway(canvas, opts = {}) {
     if (on && !raf) { shownTick = currentTick(); raf = requestAnimationFrame(draw); }
   }
 
-  return { tick: () => (!playing ? baseTick : baseTick + (performance.now() - baseAt) * rate), tickRate: () => rate, setTrack, position, wait, stopWait, mark, clearMarks, show, cycleSpeed, setLoop: (r) => { loop = r; }, get speedName() { return HW_SPEEDS[speed].name; }, get on() { return on; } };
+  return { shown: () => shownTick, tick: () => (!playing ? baseTick : baseTick + (performance.now() - baseAt) * rate), tickRate: () => rate, setTrack, position, wait, stopWait, mark, clearMarks, show, cycleSpeed, setLoop: (r) => { loop = r; }, get speedName() { return HW_SPEEDS[speed].name; }, get on() { return on; } };
 }
 
 function roundRect(ctx, x, y, w, h, r) {

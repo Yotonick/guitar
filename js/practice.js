@@ -1,6 +1,7 @@
 // Режим «Жди меня»: плеер стоит на ноте, пока она не прозвучит в микрофон.
 // Здесь только логика (без интерфейса): список нот дорожки и проверка «звучит ли нужная нота».
 import { yin } from './tuner.js';
+import { eachBeat } from './timeline.js';
 
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -11,21 +12,16 @@ export function buildSteps(track, range) {
   const steps = [];
   const staff = track && track.staves && track.staves[0];
   if (!staff) return steps;
-  for (const bar of staff.bars) {
-    const voice = bar.voices[0];
-    if (!voice) continue;
-    for (const beat of voice.beats) {
-      if (beat.isRest || !beat.notes || !beat.notes.length) continue;
-      const tick = beat.absolutePlaybackStart;
-      if (range && (tick < range.startTick || tick >= range.endTick)) continue;
-      const notes = beat.notes
-        .filter((n) => !n.isTieDestination && !n.isDead)
-        .map((n) => ({ midi: n.realValue, string: n.string, fret: n.fret, strings: staff.stringTuning.tunings.length || 6 }));
-      if (!notes.length) continue;
-      notes.sort((a, b) => a.midi - b.midi);
-      steps.push({ beat, tick, bar: bar.index, notes });
-    }
-  }
+  eachBeat(track, (beat, tick, shift, bar) => {
+    if (beat.isRest || !beat.notes || !beat.notes.length) return;
+    if (range && (tick < range.startTick || tick >= range.endTick)) return;
+    const notes = beat.notes
+      .filter((n) => !n.isTieDestination && !n.isDead)
+      .map((n) => ({ midi: n.realValue, string: n.string, fret: n.fret, strings: staff.stringTuning.tunings.length || 6 }));
+    if (!notes.length) return;
+    notes.sort((a, b) => a.midi - b.midi);
+    steps.push({ beat, tick, bar, notes });
+  });
   return steps;
 }
 
