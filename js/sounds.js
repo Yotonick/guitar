@@ -63,8 +63,9 @@ async function fetchBytes(file, onBytes) {
 export function createSounds(api, onState) {
   let loaded = new Set();     // файлы, уже отданные синтезатору
   let first = true, posted = 0, accepted = 0, busy = 0, job = 0, failed = false;
+  let away = false;           // сейчас играет видео, синтезатора нет
   const settle = () => {
-    if (busy || failed || accepted < posted || !api.isReadyForPlayback) return;
+    if (away || busy || failed || accepted < posted || !api.isReadyForPlayback) return;
     onState({ ready: true });
   };
   api.soundFontLoaded.on(() => { accepted++; settle(); });
@@ -104,5 +105,7 @@ export function createSounds(api, onState) {
     });
     settle();
   }
-  return { need };
+  // синтезатор пересоздан (вернулись с YouTube): он пустой, всё отдаём заново
+  function reset() { job++; loaded = new Set(); first = true; posted = accepted = 0; failed = false; }
+  return { need: (...a) => (away ? undefined : need(...a)), away(v) { away = v; reset(); } };
 }

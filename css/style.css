@@ -22,7 +22,11 @@
   --dim: #6B6E76;
   --amber: #C8F25A;     /* акцент (имя переменной оставлено, чтобы не трогать JS) */
   --amber-ink: #111214;
-  --amber-soft: rgba(200,242,90,.12);
+  --amber-rgb: 200,242,90;
+  --amber-soft: rgba(var(--amber-rgb),.12);
+  --hit: var(--amber);
+  --hit-soft: var(--amber-soft);
+  --stage: #17181B;
   --ok: #8EE08A;
   --ok-soft: rgba(142,224,138,.14);
   --bad: #FF6B5B;
@@ -33,7 +37,8 @@
   --body: "Inter", -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* touch-action: прокрутка есть, щипка и двойного касания для зума нет (user-scalable=no Safari не слушает) */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; touch-action: pan-x pan-y; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overscroll-behavior: none; }
 body { font-family: var(--body); font-size: 16px; line-height: 1.4; -webkit-font-smoothing: antialiased; }
 button, input, select { font: inherit; color: inherit; }
@@ -148,7 +153,7 @@ main { flex: 1; min-height: 0; position: relative; }
 .str.active { background: var(--amber); }
 .str.active b, .str.active small { color: var(--amber-ink); }
 .str.locked { border-color: var(--amber); }
-.str.done { border-color: rgba(200,242,90,.45); }
+.str.done { border-color: rgba(var(--amber-rgb),.45); }
 .str.done b { color: var(--amber); }
 #tuned-count { min-height: 18px; }
 .bottom-action { padding: 10px 20px 16px; }
@@ -194,8 +199,8 @@ main { flex: 1; min-height: 0; position: relative; }
 .song-sub { margin-top: 2px; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .view-seg { margin: 0 20px 12px; }
 /* сцена: табы и лента на одном месте, видно что-то одно */
-.stage { position: relative; flex: 1; min-height: 0; margin: 0 12px; border-radius: 20px; overflow: hidden; background: #17181B; }
-.viewport { isolation: isolate; position: absolute; inset: 0; overflow-y: auto; background: #17181B; -webkit-overflow-scrolling: touch; }
+.stage { position: relative; flex: 1; min-height: 0; margin: 0 12px; border-radius: 20px; overflow: hidden; background: var(--stage); }
+.viewport { isolation: isolate; position: absolute; inset: 0; overflow-y: auto; background: var(--stage); -webkit-overflow-scrolling: touch; }
 .stage.lane .viewport { visibility: hidden; }
 #at { padding: 10px 4px 50px; color: var(--text); }
 .empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; color: var(--muted); text-align: center; line-height: 1.5; padding: 20px; z-index: 3; }
@@ -239,10 +244,10 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 /* alphaTab курсор */
 .at-surface { font-family: sans-serif; }
 .at-cursors { position: absolute; top: 0; left: 0; z-index: 5; pointer-events: none; }
-.at-cursor-bar { background: rgba(200,242,90,.07); }
+.at-cursor-bar { background: rgba(var(--amber-rgb),.07); }
 /* курсор — растягиваемый элемент высотой 1px (alphaTab двигает его transform: scale). Без скруглений и теней: на телефонах они мерцают */
 .at-cursor-beat { background: var(--amber); width: 3px; }
-.at-selection div { background: rgba(200,242,90,.14); }
+.at-selection div { background: rgba(var(--amber-rgb),.14); }
 .at-highlight * { fill: var(--amber); stroke: var(--amber); }
 
 /* ==== Рифф ==== */
@@ -251,7 +256,6 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 .genres button.on { background: var(--text); color: var(--bg); }
 .riff-mode { margin: 0 0 14px; }
 .style-q { margin: 12px 0 0; height: 48px; }
-.style-q input { font-size: 15px; }
 .style-q .chip { height: 34px; background: var(--s2); }
 .ai-status { font-size: 13px; color: var(--muted); margin: 12px 0 4px; line-height: 1.45; min-height: 19px; }
 .ai-status:not(:empty) { padding: 12px 14px; border-radius: 16px; background: var(--amber-soft); color: #C9CCD2; }
@@ -330,7 +334,7 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 /* ---------- Режим «Жди меня» / «Играй вместе» ---------- */
 .practice { margin: 0 0 12px; padding: 12px 14px 10px; background: var(--s1); border: 1.5px solid transparent; border-radius: 16px; transition: border-color .15s, background .15s; }
 .practice.hidden { display: none; }
-.practice.hit { border-color: var(--amber); background: var(--amber-soft); }
+.practice.hit { border-color: var(--hit); background: var(--hit-soft); }
 .practice.miss { border-color: var(--bad); background: rgba(255,107,91,.12); }
 .pr-main { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .pr-label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
@@ -361,7 +365,7 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 .hard-bars button small { color: var(--muted); margin-left: 6px; }
 
 /* ---------- Лента-гриф: на месте табов ---------- */
-.highway { position: absolute; inset: 0; z-index: 2; cursor: grab; touch-action: none; background: #17181B; }
+.highway { position: absolute; inset: 0; z-index: 2; cursor: grab; touch-action: none; background: var(--stage); }
 .highway.hidden { display: none; }
 .highway canvas { display: block; width: 100%; height: 100%; }
 
@@ -529,7 +533,7 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 
 /* ---------- Джем ---------- */
 .jam-board { display: none; }
-.jamming .jam-board { display: flex; flex-direction: column; position: absolute; inset: 0; z-index: 3; background: #17181B; padding: 14px 0 10px; }
+.jamming .jam-board { display: flex; flex-direction: column; position: absolute; inset: 0; z-index: 3; background: var(--stage); padding: 14px 0 10px; }
 .jam-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 0 16px 10px; }
 .jam-now b { font-size: 34px; font-weight: 800; line-height: 1; color: var(--amber); }
 .jam-now span { font-size: 15px; font-weight: 600; }
@@ -560,8 +564,66 @@ input.filled::-webkit-slider-runnable-track { background: linear-gradient(90deg,
 .links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .links a { display: inline-flex; align-items: center; text-decoration: none; }
 .note-box > .chip { display: block; margin-top: 10px; }
-textarea.field { font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+textarea.field { font: 16px/1.35 ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
 .new-list { margin-top: 12px; background: var(--bg); }
 .sc-mode { margin: 14px 0 4px; }
 .sc-tip { padding: 12px 14px; border-radius: 14px; background: var(--s1); color: var(--text); }
 .tc u { display: block; height: 18px; line-height: 18px; text-align: center; font-size: 11px; font-weight: 700; text-decoration: none; color: var(--amber); }
+
+/* ---------- Оригинал с YouTube ---------- */
+.video { flex: none; height: 204px; margin: 0 12px 8px; border-radius: 16px; overflow: hidden; background: #000; }
+.video iframe { display: block; width: 100%; height: 100%; border: 0; }
+.orig-bar { display: flex; gap: 8px; margin: 0 20px 8px; overflow-x: auto; scrollbar-width: none; flex: none; }
+.orig-bar .chip { height: 34px; padding: 0 14px; font-size: 13px; }
+.original .practice-btn, .original .riff-chips, .practicing .orig-bar, .syncing .songmap, .syncing .ctrl-row, .syncing .loop-bar, .syncing .seek, .syncing .orig-bar, .syncing .view-row { display: none; }
+.original .ctrl-row { margin-bottom: 0; }
+.original .view-row { margin-bottom: 8px; }
+#btn-orig { color: var(--muted); }
+#btn-orig.has { color: var(--text); }
+#btn-orig.on { color: var(--amber); }
+.no-song #btn-orig { display: none; }
+.yt-find { display: inline-flex; align-items: center; margin: 8px 0; text-decoration: none; }
+.sync { padding: 12px; border-radius: 16px; background: var(--s1); }
+.sync p { margin: 0 0 10px; font-size: 14px; line-height: 1.4; color: var(--muted); }
+.sync .primary { width: 100%; height: 60px; font-size: 17px; touch-action: manipulation; }
+.sync-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.sync-row .chip { flex: 1; padding: 0 8px; background: var(--s2); font-size: 13px; }
+.sync-row .chip.on { background: var(--amber); }
+.sync-row b { font-variant-numeric: tabular-nums; }
+
+/* ---------- Гриф с пальцами ---------- */
+.fretboard { position: absolute; left: 0; right: 0; bottom: 0; height: 132px; z-index: 3; background: var(--bg-deep); border-top: 1px solid var(--line); }
+.fretboard svg { display: block; width: 100%; height: 100%; }
+.fb-t { font: 800 12px var(--body); text-anchor: middle; }
+.stage:not(.lane) .fretboard, .jamming .fretboard, .no-song .fretboard { display: none; }
+.stage.lane.with-frets .highway { bottom: 132px; }
+/* с видео и на низкой сцене гриф не помещается: место важнее ленте */
+.original .fretboard, .stage.low .fretboard { display: none; }
+.original .stage.lane .highway, .stage.low.lane .highway { bottom: 0; }
+@media (max-height: 740px) {
+  .video { height: 200px; }
+  .original .view-row, .original .songmap, .original .orig-bar, .syncing #sync-text { display: none; }
+  .sync { padding: 8px; }
+  .sync .primary { height: 52px; }
+}
+
+/* ---------- Что выучить, тренировка, темы ---------- */
+.card-row { display: flex; gap: 8px; margin: 4px 0 8px; }
+.card-row .workout-card { flex: 1; margin: 0; }
+.card-row .cfg { flex: none; width: 52px; border-radius: 16px; background: var(--s1); display: grid; place-items: center; color: var(--muted); }
+.pick-card { background: var(--s1); }
+.workout-card + .chips.recent { margin-top: 12px; }
+.pick-res { margin-top: 16px; padding: 16px; border-radius: 16px; background: var(--bg); min-height: 116px; }
+.pick-res b { display: block; font-size: 20px; line-height: 1.2; }
+.pick-res span { display: block; margin-top: 3px; color: var(--muted); }
+.pick-res small { display: block; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.two { display: flex; gap: 8px; margin-top: 12px; }
+.two .chip { flex: 1; height: 46px; border-radius: 23px; }
+.two .primary { flex: 1.4; margin: 0; padding: 0; height: 46px; }
+.plan { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 14px 0 4px; font-size: 14px; }
+.plan span:nth-child(even) { color: var(--muted); text-align: right; }
+.themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.themes button { padding: 12px 6px; border-radius: 14px; background: var(--tb); border: 2px solid var(--s2); font-size: 13px; font-weight: 600; color: #F2F3F5; }
+.themes button.on { border-color: var(--ta); }
+.themes i { display: block; width: 26px; height: 26px; margin: 0 auto 6px; border-radius: 50%; background: var(--ta); }
+.wrap { display: flex; flex-wrap: wrap; gap: 8px; }

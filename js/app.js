@@ -16,6 +16,12 @@ import { JAMS, buildJam, createJamBoard } from './jam.js';
 import { TECH_ALL } from './technique.js';
 import { createSounds, SOUND_SETS } from './sounds.js';
 import { keepAwake } from './wake.js';
+import { applyTheme, THEMES, C as COL } from './theme.js';
+import { pickSong } from './songpick.js';
+import { createFretboard } from './fretboard.js';
+import { createVideo, parseVideoId, toTab, toVideo, addAnchor, barTimes } from './video.js';
+import { playOrder, orderAt, rangeOf } from './timeline.js';
+import { parseScore } from './gpscore.js';
 import { addSeconds, addResult, results, week, streak } from './progress.js';
 
 installAmpHook(); window.__AMP = AMP; window.__setAmp = setAmp;
@@ -39,6 +45,15 @@ if (tg) {
     tg.disableVerticalSwipes && tg.disableVerticalSwipes();
   } catch {}
 }
+
+/* ---------- Тема и зум ---------- */
+function setTheme(id) {
+  const t = applyTheme(id);
+  try { if (tg) { tg.setHeaderColor && tg.setHeaderColor(t.bg); tg.setBackgroundColor && tg.setBackgroundColor(t.bg); } } catch (e) {}
+}
+setTheme(store.get('theme', 'lime'));
+// Safari на iPhone не слушает user-scalable=no: щипок отменяем сами
+['gesturestart', 'gesturechange'].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
 
 /* ---------- Toast и шторка ---------- */
 let toastTimer;
@@ -101,6 +116,7 @@ function closeDrawers(keepBg) {
 
 /* ---------- Навигация ---------- */
 let currentView = 'tuner';
+const orig = { on: false, v: null, pts: [], back: null, sync: false, busy: false }; // оригинал с YouTube, код ниже
 let scales = null; // тренажёр гамм, создаётся при первом открытии
 function showView(name) {
   if (currentView === 'tuner' && name !== 'tuner') stopListening();
@@ -108,6 +124,7 @@ function showView(name) {
   // режимы с микрофоном живут только в плеере, а песня не должна звучать поверх тюнера и тренажёра
   if (currentView === 'player' && name !== 'player') { stopPractice(); stopTogether(); }
   if (name !== 'player') stopLesson();
+  if (name !== 'player' && orig.on) { stopSync(); api.pause(); orig.v.pause(); } // видео без картинки не играем
   if ((name === 'tuner' || name === 'scales') && api && api.playerState === 1) api.pause();
   currentView = name;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
@@ -569,11 +586,17 @@ function renderSongs() {
   box.innerHTML = '';
   if (!getApiBase()) box.append(noApiBox());
   if (!workout.on) {
-    const w = document.createElement('button');
-    w.className = 'workout-card';
-    w.innerHTML = '<span><b>Тренировка на сегодня</b><small>15 минут: разминка, техника, гамма, трудный кусок</small></span><i>▶</i>';
-    w.onclick = startWorkout;
-    box.append(w);
+    const c = woCfg(), w = document.createElement('div');
+    w.className = 'card-row';
+    w.innerHTML = `<button class="workout-card"><span><b>Тренировка на сегодня</b><small>${c.min} минут: ${c.on.map((k) => WO_STAGES[k][0].toLowerCase()).join(', ')}</small></span><i>▶</i></button>
+      <button class="cfg" aria-label="Настроить тренировку"><svg viewBox="0 0 24 24" class="ic"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>`;
+    $('.workout-card', w).onclick = startWorkout;
+    $('.cfg', w).onclick = openWorkoutCfg;
+    const p = document.createElement('button');
+    p.className = 'workout-card pick-card';
+    p.innerHTML = '<span><b>Что выучить?</b><small>Случайная песня по жанру или твоим группам</small></span><i>⚄</i>';
+    p.onclick = openPick;
+    box.append(w, p);
   }
   const recent = store.get('searches', []);
   if (recent.length) {
@@ -671,10 +694,17 @@ $('#search-input').addEventListener('input', (e) => { if (!e.target.value) rende
 
 function openSettings() {
   openSheet('Настройки', (body) => {
-    body.innerHTML = `<div class="label" style="margin-top:0">Адрес воркера Cloudflare — через него идёт поиск табов</div>
+    body.innerHTML = `<div class="label" style="margin-top:0">Оформление</div><div class="themes">${THEMES.map((t) => `<button data-t="${t.id}" style="--ta:${t.accent};--tb:${(t.vars || {})['--bg'] || '#111214'}"><i></i>${t.name}</button>`).join('')}</div>
+      <div class="label">Адрес воркера Cloudflare — через него идёт поиск табов</div>
       <input id="api-input" class="field" type="url" inputmode="url" placeholder="https://guitar-proxy.xxx.workers.dev" value="${esc(getApiBase())}">
       <button class="primary" id="api-save">Сохранить</button>
       <button class="ghost" id="hist-clear">Очистить недавние</button>`;
+    const mark = () => $$('[data-t]', body).forEach((b) => b.classList.toggle('on', b.dataset.t === store.get('theme', 'lime')));
+    $$('[data-t]', body).forEach((b) => (b.onclick = () => {
+      store.set('theme', b.dataset.t); setTheme(b.dataset.t); mark();
+      if (api) { api.settings.display.resources.barNumberColor = window.alphaTab.model.Color.fromJson(`rgba(${COL.rgb},0.85)`); api.updateSettings(); if (curScore) api.render(); }
+    }));
+    mark();
     $('#api-save', body).onclick = () => { setApiBase($('#api-input', body).value); closeSheet(); toast('Сохранено'); renderSongs(); similarCache = {}; };
     $('#hist-clear', body).onclick = () => { history.clear(); closeSheet(); renderSongs(); };
   });
@@ -755,7 +785,11 @@ function onSounds({ ready, progress, error }) {
     b.setAttribute('aria-label', error ? 'Повторить загрузку звуков' : 'Играть');
   }
   if (error) toast('Звуки не загрузились. ' + errText(error), 4500);
-  if (ready) { updateRouting(); applyMix(); if (lesson.on && api.playerState !== 1) api.play(); }
+  if (ready) {
+    updateRouting(); applyMix();
+    if (orig.back) { const b = orig.back; orig.back = null; restorePlayer(b.tick); if (b.play) api.play(); if (b.then) b.then(); }
+    if (lesson.on && api.playerState !== 1) api.play();
+  }
 }
 let mixMode = 'focus'; // focus | equal | minus
 try { const v = localStorage.getItem('mixMode'); if (['focus', 'equal', 'minus'].includes(v)) mixMode = v; } catch (e) {}
@@ -791,6 +825,7 @@ function routeScore(score) {
 }
 function setSoundfont(id) {
   if (!SOUND_SETS[id] || id === sfId || !api) return;
+  if (orig.on) return toast('Сейчас играет оригинал. Сначала вернись на синтезатор');
   sfId = id;
   try { localStorage.setItem('sfv3', id); } catch (e) {}
   api.pause();
@@ -823,7 +858,7 @@ function ensureApi() {
         mainGlyphColor: '#F2F3F5',
         secondaryGlyphColor: 'rgba(242,243,245,0.45)',
         scoreInfoColor: '#8E9199',
-        barNumberColor: 'rgba(200,242,90,0.85)',
+        barNumberColor: `rgba(${COL.rgb},0.85)`,
       },
     },
     player: {
@@ -875,7 +910,7 @@ function ensureApi() {
       if (api.tracks.length !== 1 || api.tracks[0] !== score.tracks[want]) api.renderTracks([score.tracks[want]]);
       updateRouting();
       applyMix();
-      hw.setTrack(renderedTrack);
+      hw.setTrack(renderedTrack); fretboard.setTrack(renderedTrack);
       hw.position(0, score.tempo || 120, false, true, score.tempo || 120);
       if (afterLoad) { const f = afterLoad; afterLoad = null; f(); }
     }, 0);
@@ -894,8 +929,8 @@ function ensureApi() {
     if (!seeking && e.endTime) { $('#seek').value = Math.round((e.currentTime / e.endTime) * 1000); paintRange($('#seek')); }
     trainerOnPosition(e);
     onMapPosition(e.currentTick);
-    hwTempo = e.modifiedTempo || hwTempo;
-    if (renderedTrack) hw.setTrack(renderedTrack);
+    hwTempo = (orig.on ? e.originalTempo * orig.v.rate : e.modifiedTempo) || hwTempo;
+    if (renderedTrack) { hw.setTrack(renderedTrack); fretboard.setTrack(renderedTrack); }
     hw.position(e.currentTick, hwTempo, api.playerState === 1, e.isSeek, e.originalTempo);
   });
   // после нажатия alphaTab сам сбрасывает выделение, поэтому цикл ставим следом
@@ -911,6 +946,7 @@ function ensureApi() {
 }
 
 function loadScore(data, meta, alreadyInPlayer) {
+  stopOriginal({ silent: true });
   stopPractice();
   stopTogether();
   stopLesson();
@@ -938,6 +974,7 @@ function loadScore(data, meta, alreadyInPlayer) {
 }
 
 function loadTex(tex, meta) {
+  stopOriginal({ silent: true });
   stopPractice();
   stopTogether();
   stopLesson();
@@ -981,8 +1018,16 @@ function updateHeader() {
   $('#song-sub').textContent = parts.join(' · ');
 }
 
+function updateOrigBtn() {
+  const can = curSong && curSong.id && !curSong.riff && !curSong.jam;
+  $('#btn-orig').classList.toggle('hidden', !can);
+  $('#btn-orig').classList.toggle('has', !!can && !!origRec());
+  $('#btn-orig').classList.toggle('on', orig.on);
+  ['#tile-sync', '#tile-other'].forEach((id) => $(id).classList.toggle('hidden', !orig.on));
+}
 const curRiffId = () => curSong && curSong.riffSaved;
 function updateFav() {
+  updateOrigBtn();
   const on = curSong && (curRiffId() ? riffs().some((r) => r.id === curRiffId() && r.fav) : curSong.id && isSaved(curSong.id));
   $('#btn-fav').classList.toggle('on', !!on);
   $('#btn-fav').style.visibility = curSong && (curSong.id || curRiffId()) ? 'visible' : 'hidden';
@@ -1059,11 +1104,13 @@ $('#btn-speed').onclick = () => openSheet('Скорость', (body) => {
   draw();
 });
 $('#chip-metro').onclick = (e) => {
+  if (orig.on) return toast('Метроном есть только с синтезатором');
   const on = !e.currentTarget.classList.contains('on');
   e.currentTarget.classList.toggle('on', on);
   if (api) api.metronomeVolume = on ? 1 : 0;
 };
 $('#chip-count').onclick = (e) => {
+  if (orig.on) return toast('Отсчёт есть только с синтезатором');
   const on = !e.currentTarget.classList.contains('on');
   e.currentTarget.classList.toggle('on', on);
   if (api) api.countInVolume = on ? 1 : 0;
@@ -1078,13 +1125,11 @@ $('#chip-view').onclick = (e) => {
 };
 
 /* Цикл: сразу берёт текущий такт, границы двигаются кнопками или нажатием на такт (на ленте и в табах) */
-function barRange(mb) { return { startTick: mb.start, endTick: mb.start + mb.calculateDuration() }; }
-const loop = { on: false, a: 0, b: 0, edit: false, taps: 0 }; // edit — ждём нажатий на первый и последний такт
-const barAt = (tick) => { const m = curScore.masterBars; let i = m.findIndex((x) => tick < x.start + x.calculateDuration()); return i < 0 ? m.length - 1 : i; };
+const loop = { on: false, a: 0, b: 0, tick: 0, edit: false, taps: 0 }; // edit — ждём нажатий на первый и последний такт, tick — какое из повторений такта взять
+const barAt = (tick) => playOrder(curScore)[orderAt(curScore, tick)].bar;
 function applyLoop() {
   if (!api || !curScore) return;
-  const m = curScore.masterBars;
-  const r = loop.on ? { startTick: m[loop.a].start, endTick: barRange(m[loop.b]).endTick } : null;
+  const r = loop.on ? rangeOf(curScore, loop.a, loop.b, loop.tick) : null;
   api.playbackRange = r;
   api.isLooping = loop.on || trainer.on || !!(curSong && curSong.jam);
   hw.setLoop(r);
@@ -1095,14 +1140,15 @@ function applyLoop() {
 }
 function setLoop(a, b) {
   const last = curScore.masterBars.length - 1;
+  if (!loop.on) loop.tick = api.tickPosition;
   loop.on = true;
   loop.a = Math.max(0, Math.min(last, Math.min(a, b)));
   loop.b = Math.max(0, Math.min(last, Math.max(a, b)));
   applyLoop();
   resyncModes();
 }
-function pickLoopBar(i) {
-  if (loop.taps++ === 0) return setLoop(i, i);
+function pickLoopBar(i, tick) {
+  if (loop.taps++ === 0) { if (tick != null) loop.tick = tick; return setLoop(i, i); }
   loop.edit = false;
   setLoop(loop.a, i);
   toast(`Цикл: ${barsText(loop.a, loop.b)}`, 1600);
@@ -1242,7 +1288,7 @@ const hw = createHighway($('#highway canvas'), {
   canScrub: () => !together.on,
   onTap: (tick) => {
     if (!api || !curScore) return;
-    if (loop.on && loop.edit) return pickLoopBar(barAt(tick));
+    if (loop.on && loop.edit) return pickLoopBar(barAt(tick), tick);
     if (!practice.on && !together.on) playPause();
   },
   onScrub: (phase, tick) => {
@@ -1257,6 +1303,11 @@ const hw = createHighway($('#highway canvas'), {
 $('#lane-speed span').textContent = 'Лента: ' + hw.speedName;
 $('#lane-speed').onclick = () => hw.cycleSpeed();
 let hwTempo = 120;
+const fretboard = createFretboard($('#fretboard'), () => hw.shown());
+function setFrets(on) { store.set('frets', on); $('#chip-frets').classList.toggle('on', on); fretboard.show(on); }
+$('#chip-frets').onclick = () => setFrets(!store.get('frets', true));
+setFrets(store.get('frets', true));
+if (window.ResizeObserver) new ResizeObserver(([e]) => $('#stage').classList.toggle('low', e.contentRect.height < 290)).observe($('#stage'));
 function setHighway(on) {
   store.set('hw', on);
   $('#highway').classList.toggle('hidden', !on);
@@ -1275,6 +1326,7 @@ const practice = { on: false, steps: [], i: 0, miss: 0, lapMiss: 0, laps: 0, det
 
 async function startPractice() {
   if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
+  if (orig.on) return stopOriginal({ then: startPractice });
   stopTogether();
   if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку: «Ещё» → «Дорожки»');
   const steps = buildSteps(renderedTrack, api.playbackRange);
@@ -1434,6 +1486,7 @@ const WIN_BEFORE = 160, WIN_AFTER = 380; // мс до и после ноты, к
 
 async function startTogether() {
   if (!api || !curScore || !renderedTrack) return toast('Сначала открой песню');
+  if (orig.on) return stopOriginal({ then: startTogether });
   if (!playerReady) return toast('Звуки ещё грузятся — секунду');
   if (renderedTrack.isPercussion) return toast('Выбери гитарную или басовую дорожку: «Ещё» → «Дорожки»');
   const steps = buildSteps(renderedTrack, api.playbackRange);
@@ -1556,7 +1609,7 @@ function showResults(lap) {
           closeSheet();
           stopTogether(true);
           setLoop(bar, bar);
-          api.tickPosition = curScore.masterBars[bar].start;
+          api.tickPosition = api.playbackRange.startTick;
           setTimeout(startPractice, 200);
         };
         box.append(b);
@@ -2131,7 +2184,7 @@ function switchTrack(t) {
   if (t === renderedTrack) return;
   renderedTrack = t;
   store.set('trackPref', { ...store.get('trackPref', {}), [songKey()]: curScore.tracks.indexOf(t) });
-  hw.setTrack(t); userVol = new Map(); api.renderTracks([t]);
+  hw.setTrack(t); fretboard.setTrack(t); userVol = new Map(); api.renderTracks([t]);
   stopLesson();
   updateHeader(); applyMix(); refreshMap(); resyncModes();
 }
@@ -2168,7 +2221,7 @@ function refreshMap() {
     stopLesson();
     loop.edit = false;
     setLoop(s.a, s.b);
-    if (!practice.on) api.tickPosition = curScore.masterBars[s.a].start;
+    if (!practice.on) api.tickPosition = api.playbackRange.startTick;
     toast(`${s.name} по кругу: ${barsText(s.a, s.b)}`, 1800);
   }));
   onMapPosition(api ? api.tickPosition : 0);
@@ -2176,9 +2229,9 @@ function refreshMap() {
 let mapSec = -1;
 function onMapPosition(tick) {
   if (!curScore) return;
-  const m = curScore.masterBars, i = barAt(tick), n = m.length;
+  const x = playOrder(curScore)[orderAt(curScore, tick)], i = x.bar, n = curScore.masterBars.length;
   const mark = $('#songmap > i');
-  if (mark) mark.style.left = (100 * (i + Math.min(1, Math.max(0, (tick - m[i].start) / m[i].calculateDuration())))) / n + '%';
+  if (mark) mark.style.left = (100 * (i + Math.min(1, Math.max(0, (tick - x.start) / (x.end - x.start))))) / n + '%';
   const k = map.sections.findIndex((s) => i >= s.a && i <= s.b);
   if (k !== mapSec) { mapSec = k; $$('#songmap button').forEach((b, x) => b.classList.toggle('now', x === k)); }
   if (curSong && curSong.jam) jamBoard.bar(i);
@@ -2235,7 +2288,7 @@ function goLesson(i) {
   $('#ls-speed').textContent = Math.round(s.speed * 100) + '%';
   $('#ls-prog i').style.width = (100 * i) / lesson.steps.length + '%';
   $('#ls-back').disabled = i === 0;
-  api.tickPosition = curScore.masterBars[s.a].start;
+  api.tickPosition = api.playbackRange.startTick;
   if (playerReady && api.playerState !== 1) setTimeout(() => lesson.on && api.play(), 200);
   saveLesson(i);
 }
@@ -2289,34 +2342,72 @@ function playJam() {
 $('#btn-jam').onclick = openJam;
 $('#chip-jam').onclick = openJam;
 
-/* ---------- Тренировка на 15 минут ---------- */
+/* ---------- Тренировка ---------- */
+const WO_STAGES = { warm: ['Разминка', 3], tech: ['Техника', 4], scale: ['Гамма', 3], song: ['Песня', 5], jam: ['Джем', 3] }; // название и доля времени
+function woCfg() { const c = { min: 15, on: ['warm', 'tech', 'scale', 'song'], ...store.get('workoutCfg', {}) }; return c; }
+// целые минуты по долям: у каждого этапа хотя бы одна, в сумме ровно total
+function splitMinutes(weights, total) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  const raw = weights.map((w) => (w / sum) * total), out = raw.map((x) => Math.max(1, Math.floor(x)));
+  while (out.reduce((a, b) => a + b, 0) > total) out[out.indexOf(Math.max(...out))]--;
+  while (out.reduce((a, b) => a + b, 0) < total) { let k = 0; raw.forEach((x, i) => { if (x - out[i] > raw[k] - out[k]) k = i; }); out[k]++; }
+  return out;
+}
 const workout = { on: false, i: 0, left: 0, steps: [], timer: 0 };
 let afterLoad = null; // что сделать, когда песня откроется
 function workoutSteps() {
   const day = Math.floor(Date.now() / 864e5);
-  const tech = TECH_ALL.filter((t) => t.id !== 'chrom')[day % (TECH_ALL.length - 1)];
+  const techs = TECH_ALL.filter((t) => t.id !== 'chrom');
   const go = (o) => () => { $('#btn-scales').click(); scales.set(o); $('.sc-scroll').scrollTop = 0; };
-  const steps = [
-    { name: 'Разминка: 1-2-3-4', min: 3, run: go({ mode: 'tech', tech: 'chrom' }) },
-    { name: 'Техника: ' + tech.name, min: 4, run: go({ mode: 'tech', tech: tech.id }) },
-    { name: 'Гамма дня', min: 3, run: go('daily') },
-  ];
   const saved = Object.values(store.get('lessons', {})).filter((x) => x.song).sort((a, b) => b.at - a.at)[0];
   const l = lib();
   const song = saved ? saved.song : Object.values(l.status).filter((x) => x.st === 'learn').sort((a, b) => b.at - a.at)[0] || favorites.list()[0] || history.list()[0];
-  if (song) steps.push({
-    name: (saved ? saved.name : 'Трудный кусок') + ': ' + song.title, min: 5,
-    run: () => {
-      afterLoad = () => {
-        if (saved && curScore.tracks[saved.track]) { switchTrack(curScore.tracks[saved.track]); return startLesson(saved.a, saved.b, saved.name); }
-        const hard = map.sections.filter((s) => s.kind !== 'rest').sort((a, b) => b.hard - a.hard)[0];
-        if (hard) startLesson(hard.a, Math.min(hard.b, hard.a + 15), hard.name);
-      };
-      openSong(song);
-    },
+  const cfg = woCfg(), min = cfg.min;
+  // песни ещё нет — вместо неё джем (но не два джема подряд)
+  const on = song || !cfg.on.includes('song') ? cfg.on : [...cfg.on.filter((k) => k !== 'song' && k !== 'jam'), 'jam'];
+  const mins = splitMinutes(on.map((k) => WO_STAGES[k][1]), min);
+  const steps = [];
+  on.forEach((k, i) => {
+    const m = mins[i];
+    if (k === 'warm') steps.push({ name: 'Разминка: 1-2-3-4', min: m, run: go({ mode: 'tech', tech: 'chrom' }) });
+    if (k === 'tech') { // в длинной тренировке — несколько упражнений подряд
+      const n = Math.max(1, Math.min(4, Math.round(m / 5)));
+      splitMinutes(Array(n).fill(1), m).forEach((x, q) => { const t = techs[(day + q) % techs.length]; steps.push({ name: 'Техника: ' + t.name, min: x, run: go({ mode: 'tech', tech: t.id }) }); });
+    }
+    if (k === 'scale') steps.push({ name: 'Гамма дня', min: m, run: go('daily') });
+    if (k === 'jam') steps.push({ name: 'Джем', min: m, run: playJam });
+    if (k === 'song') steps.push({
+      name: (saved ? saved.name : 'Трудный кусок') + ': ' + song.title, min: m,
+      run: () => {
+        afterLoad = () => {
+          if (saved && curScore.tracks[saved.track]) { switchTrack(curScore.tracks[saved.track]); return startLesson(saved.a, saved.b, saved.name); }
+          const hard = map.sections.filter((s) => s.kind !== 'rest').sort((a, b) => b.hard - a.hard)[0];
+          if (hard) startLesson(hard.a, Math.min(hard.b, hard.a + 15), hard.name);
+        };
+        openSong(song);
+      },
+    });
   });
-  else steps.push({ name: 'Джем', min: 5, run: playJam });
   return steps;
+}
+function openWorkoutCfg() {
+  openSheet('Тренировка', (body) => {
+    const draw = () => {
+      const c = woCfg();
+      body.innerHTML = `<h3>Сколько минут</h3><div class="seg">${[5, 15, 30, 60].map((m) => `<button data-m="${m}"${m === c.min ? ' class="on"' : ''}>${m}</button>`).join('')}</div>
+        <h3>Что в неё входит</h3><div class="wrap">${Object.entries(WO_STAGES).map(([k, v]) => `<button class="chip${c.on.includes(k) ? ' on' : ''}" data-k="${k}">${v[0]}</button>`).join('')}</div>
+        <div class="plan">${workoutSteps().map((s) => `<span>${esc(s.name)}</span><span>${s.min} мин</span>`).join('')}</div><button class="primary">Начать</button>`;
+      $$('[data-m]', body).forEach((b) => (b.onclick = () => { store.set('workoutCfg', { ...c, min: +b.dataset.m }); draw(); }));
+      $$('[data-k]', body).forEach((b) => (b.onclick = () => {
+        const has = c.on.includes(b.dataset.k);
+        if (has && c.on.length === 1) return toast('Оставь хотя бы один этап', 1500);
+        store.set('workoutCfg', { ...c, on: Object.keys(WO_STAGES).filter((k) => (k === b.dataset.k ? !has : c.on.includes(k))) });
+        draw();
+      }));
+      $('.primary', body).onclick = () => { closeSheet(); startWorkout(); };
+    };
+    draw();
+  });
 }
 function startWorkout() {
   Object.assign(workout, { on: true, steps: workoutSteps(), i: -1 });
@@ -2383,6 +2474,275 @@ $('#btn-history').onclick = () => {
   });
 };
 
+/* ---------- Что выучить: случайная песня ---------- */
+// группы пользователя: что вписал сам, а сначала — из избранного, списков и недавних
+function myBands() {
+  const own = store.get('pickBands', null);
+  if (own) return own;
+  const seen = new Map();
+  [...favorites.list(), ...Object.values(lib().status), ...lib().lists.flatMap((p) => p.songs), ...history.list()]
+    .forEach((s) => { if (s.artist && !isOwn(s.id) && s.artist !== 'Свой файл' && !seen.has(flat(s.artist))) seen.set(flat(s.artist), s.artist); });
+  return [...seen.values()].slice(0, 20);
+}
+const HARD_NAMES = [[0.25, 'лёгкая'], [0.5, 'средняя'], [9, 'сложная']];
+async function songFacts(song) { // строй, темп и сложность — из самого файла
+  const score = parseScore(await fetchFile(song.id));
+  const main = pickRoles(score).main || score.tracks.find((t) => !t.isPercussion);
+  const tun = main && main.staves[0].stringTuning.tunings;
+  const played = main ? analyse(score, main).sections.filter((s) => s.kind !== 'rest') : [];
+  const top = Math.max(0, ...played.map((s) => s.hard));
+  return [tun && tun.length ? matchTuning([...tun].reverse()) || 'свой строй' : '', Math.round(score.tempo) + ' BPM', played.length ? HARD_NAMES.find(([x]) => top < x)[1] : ''].filter(Boolean).join(' · ');
+}
+function openPick() {
+  let src = store.get('pickSrc', 'mine'), job = 0, song = null, drop = null;
+  const forget = () => { if (drop) forgetFile(drop); drop = null; }; // показанные, но не открытые песни память не занимают
+  openSheet('Что выучить?', (body) => {
+    body.innerHTML = '<div class="chips" id="pk-src"></div><div id="pk-bands"></div><div class="pick-res" id="pk-res"></div><div id="pk-btns"></div>';
+    const res = $('#pk-res', body), btns = $('#pk-btns', body);
+    const drawSrc = () => {
+      const box = $('#pk-src', body);
+      box.innerHTML = [['mine', 'Мои группы'], ['any', 'Любой жанр'], ...Object.entries(STYLES).map(([k, v]) => [k, v.name])].map(([k, v]) => `<button class="chip${k === src ? ' on' : ''}" data-s="${k}">${v}</button>`).join('');
+      $$('button', box).forEach((b) => (b.onclick = () => { src = b.dataset.s; store.set('pickSrc', src); drawSrc(); drawBands(); roll(); }));
+      const on = $('.on', box); if (on) box.scrollLeft = on.offsetLeft - box.offsetLeft - 60;
+    };
+    const drawBands = () => {
+      const box = $('#pk-bands', body);
+      box.innerHTML = '';
+      if (src !== 'mine') return;
+      const list = myBands();
+      box.innerHTML = `<form class="search new-list"><input placeholder="Добавить группу" maxlength="60" enterkeyhint="done" autocomplete="off"><button class="chip">Добавить</button></form><div class="wrap">${list.map((x, i) => `<button class="chip" data-i="${i}" aria-label="Убрать ${esc(x)}">${esc(x)} ✕</button>`).join('')}</div>`;
+      $$('[data-i]', box).forEach((b) => (b.onclick = () => { store.set('pickBands', list.filter((x, i) => i !== +b.dataset.i)); drawBands(); }));
+      $('form', box).onsubmit = (e) => {
+        e.preventDefault();
+        const add = $('input', box).value.split(',').map((x) => x.trim()).filter((x) => x && !list.some((y) => flat(y) === flat(x)));
+        if (!add.length) return;
+        store.set('pickBands', [...list, ...add]);
+        drawBands();
+        if (!song) roll();
+      };
+    };
+    const buttons = () => {
+      btns.innerHTML = `<div class="two">${song ? '<button class="chip" data-a="want">В «Хочу»</button>' : ''}<button class="chip" data-a="next">${song ? 'Другая' : 'Выбрать песню'}</button>${song ? '<button class="primary" data-a="open">Играть</button>' : ''}</div>`;
+      $$('button', btns).forEach((b) => (b.onclick = {
+        next: roll,
+        open: () => { drop = null; closeSheet(); openSong(song); },
+        want: () => { const n = lib(); n.status[song.id] = { ...slim(song), st: 'want', at: Date.now() }; store.set('lib', n); drop = null; b.textContent = 'В списке ✓'; b.disabled = true; if (currentView === 'songs') renderSongs(); },
+      }[b.dataset.a]));
+    };
+    async function roll() {
+      const my = ++job;
+      const alive = () => my === job && res.isConnected;
+      forget(); song = null; btns.innerHTML = '';
+      const bands = src === 'mine' ? myBands() : src === 'any' ? [...new Set(Object.values(STYLES).flatMap((s) => s.artists))] : STYLES[src].artists;
+      if (!bands.length) { res.innerHTML = '<span>Впиши группы, которые слушаешь, и я выберу из них песню.</span>'; return; }
+      res.innerHTML = '<span>Выбираю…</span>';
+      const seen = store.get('pickSeen', []);
+      const known = new Set([...Object.values(lib().status).filter((x) => x.st !== 'want').map((x) => flat(x.artist) + '|' + flat(x.title)), ...seen]);
+      try {
+        const g = await pickSong(bands, { search: searchSongs, skip: (x) => known.has(x.key) });
+        if (!alive()) return;
+        if (!g) { store.set('pickSeen', []); res.innerHTML = '<span>Новых песен не нашлось. Добавь ещё групп или нажми ещё раз: начну по второму кругу.</span>'; return buttons(); }
+        store.set('pickSeen', [g.key, ...seen].slice(0, 150));
+        const v = g.versions.find((x) => x.id === verPref()[g.key]) || g.versions[0];
+        song = { ...v, title: g.title };
+        res.innerHTML = `<b>${esc(g.title)}</b><span>${esc(g.artist)}</span><small>Смотрю строй и сложность…</small>`;
+        buttons();
+        if (!history.list().some((x) => x.id === v.id) && !isSaved(v.id)) drop = v.id;
+        const facts = await songFacts(song).catch(() => 'Строй и сложность узнать не вышло');
+        if (alive()) $('small', res).textContent = facts;
+      } catch (e) {
+        if (alive()) { res.innerHTML = `<span>${esc(errText(e))}</span>`; buttons(); }
+      }
+    }
+    drawSrc(); drawBands(); roll();
+  });
+}
+
+/* ---------- Оригинал с YouTube ----------
+   alphaTab переключается на внешний плеер (режим 4): время идёт от видео, курсор, лента, цикл и скорость те же. */
+const origRec = () => store.get('yt', {})[songKey()];
+function saveOrig(rec) {
+  const all = store.get('yt', {});
+  delete all[orig.key];
+  if (rec) all[orig.key] = rec;
+  store.set('yt', Object.fromEntries(Object.entries(all).slice(-300)));
+}
+function restorePlayer(tick) { // новый плеер ничего не помнит: скорость, цикл, метроном, место
+  api.playbackSpeed = speed;
+  api.metronomeVolume = !orig.on && $('#chip-metro').classList.contains('on') ? 1 : 0;
+  api.countInVolume = !orig.on && $('#chip-count').classList.contains('on') ? 1 : 0;
+  applyLoop();
+  if (trainer.on) api.isLooping = true;
+  api.tickPosition = tick;
+}
+function setPlayerMode(mode) {
+  api.settings.player.playerMode = mode;
+  api.updateSettings();
+  api.loadMidiForScore();
+}
+function askVideo() {
+  openSheet('Оригинал с YouTube', (body) => {
+    const q = encodeURIComponent(`${curSong.artist || ''} ${curSong.title}`.trim());
+    body.innerHTML = `<div class="mixhint">Найди песню на YouTube, нажми там «Поделиться» → «Копировать ссылку» и вставь её сюда. Лучше студийная запись: в клипах бывают вставки.</div>
+      <a class="chip yt-find" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${q}">Найти на YouTube ↗</a>
+      <input class="field" id="yt-link" type="url" inputmode="url" placeholder="https://youtu.be/…" autocomplete="off"><button class="primary">Включить</button>`;
+    $('.yt-find', body).addEventListener('click', (e) => { if (tg && tg.initData && tg.openLink) { e.preventDefault(); tg.openLink(e.currentTarget.href); } });
+    $('.primary', body).onclick = () => {
+      const id = parseVideoId($('#yt-link', body).value);
+      if (!id) return toast('Это не похоже на ссылку YouTube');
+      closeSheet();
+      startOriginal({ v: id, pts: [] });
+    };
+  });
+}
+async function startOriginal(rec) {
+  if (!api || !curScore || orig.busy) return;
+  stopPractice(); stopTogether(); stopLesson();
+  const score = curScore, tick = orig.on ? 0 : api.tickPosition, back = api.settings.player.playerMode;
+  api.pause();
+  if (orig.v) { orig.v.destroy(); orig.v = null; }
+  orig.busy = true;
+  $('#video').classList.remove('hidden');
+  $('#video').innerHTML = '<div class="spinner-line">Открываю YouTube…</div>';
+  let v = null;
+  try { v = await createVideo($('#video'), rec.v, { state: onVideoState, time: onVideoTime, rate: showRate, error: (t) => toast(t, 5000) }); }
+  catch (e) {
+    orig.busy = false;
+    if (orig.on) { orig.on = false; leaveOriginal({}); } else $('#video').classList.add('hidden');
+    return toast(e.message, 5000);
+  }
+  orig.busy = false;
+  if (score !== curScore || currentView !== 'player') { // пока грузилось, открыли другое
+    v.destroy(); $('#video').classList.add('hidden');
+    if (orig.on) { orig.on = false; leaveOriginal({}); }
+    return;
+  }
+  if (!orig.on) orig.mode = back;
+  Object.assign(orig, { on: true, v, key: songKey(), pts: rec.pts || [], back: null });
+  if (!origRec() || origRec().v !== rec.v) saveOrig({ v: rec.v, pts: orig.pts });
+  sounds.away(true);
+  setPlayerMode(window.alphaTab.PlayerMode.EnabledExternalMedia);
+  api.player.output.handler = {
+    get backingTrackDuration() { return v.duration; },
+    get playbackRate() { return v.rate; },
+    set playbackRate(x) { v.setRate(x); clearTimeout(orig.rateT); orig.rateT = setTimeout(() => orig.on && showRate(), 700); },
+    get masterVolume() { return 1; },
+    set masterVolume(x) { v.setVolume(x); },
+    seekTo(ms) { if (orig.pts.length) v.seek(toVideo(orig.pts, ms * api.playbackSpeed)); },
+    play() {
+      v.play();
+      clearTimeout(orig.playT);
+      orig.playT = setTimeout(() => { if (orig.v === v && v.state !== 'play' && v.state !== 'load') { api.pause(); toast('Нажми ▶ на самом видео: в первый раз браузер просит это сделать', 4500); } }, 2500);
+    },
+    pause() { clearTimeout(orig.playT); v.pause(); },
+  };
+  $('#view-player').classList.add('original');
+  $('#orig-bar').classList.remove('hidden');
+  restorePlayer(tick);
+  onSounds({ ready: true });
+  updateOrigBtn();
+  if (!orig.pts.length) startSync();
+}
+function showRate() {
+  const r = orig.v ? orig.v.rate : speed;
+  $('#btn-speed').textContent = Math.round(r * 100) + '%';
+  if (Math.abs(r - speed) > 0.01 && !orig.rateTold) { orig.rateTold = true; toast(`YouTube не умеет ${Math.round(speed * 100)}%, взял ближайшую: ${Math.round(r * 100)}%`, 3500); }
+}
+function onVideoState(s) {
+  if (!orig.on || !orig.pts.length) return;
+  if (s === 'play' && api.playerState !== 1) api.play();
+  if ((s === 'pause' || s === 'end') && api.playerState === 1) api.pause();
+}
+function onVideoTime(ms) {
+  if (!orig.on || !orig.pts.length) return;
+  if (api.playerState === 1) api.player.output.updatePosition(Math.max(0, toTab(orig.pts, ms)) / api.playbackSpeed);
+  if (orig.sync) drawSync();
+}
+// then — что сделать, когда синтезатор снова готов
+function stopOriginal(o = {}) {
+  stopSync();
+  if (!orig.on) return;
+  orig.on = false;
+  const tick = o.silent ? 0 : api.tickPosition, play = api.playerState === 1 && !o.silent && !o.then;
+  api.pause();
+  leaveOriginal({ tick, play, then: o.then });
+}
+function leaveOriginal(back) {
+  clearTimeout(orig.rateT); clearTimeout(orig.playT);
+  if (orig.v) orig.v.destroy();
+  orig.v = null;
+  orig.back = { tick: 0, ...back };
+  $('#video').classList.add('hidden');
+  $('#orig-bar').classList.add('hidden');
+  $('#view-player').classList.remove('original');
+  sounds.away(false);
+  setPlayerMode(orig.mode);
+  sounds.need(sfId, curScore);
+  $('#btn-speed').textContent = Math.round(speed * 100) + '%';
+  updateOrigBtn();
+}
+$('#btn-orig').onclick = () => {
+  if (orig.on) return stopOriginal();
+  if (!playerReady) return toast('Звуки ещё грузятся — секунду');
+  const r = origRec();
+  r ? startOriginal(r) : askVideo();
+};
+$('#orig-synth').onclick = () => stopOriginal();
+$('#orig-other').onclick = askVideo;
+$('#orig-sync').onclick = () => startSync();
+$('#tile-sync').onclick = () => { closeDrawers(); startSync(); };
+$('#tile-other').onclick = askVideo;
+
+/* Подстройка: нажимаешь в начале такта, таб прилипает к видео. Одной точки хватает, чтобы пошло;
+   чем больше точек по песне, тем точнее (живая запись плавает по темпу). */
+function startSync() {
+  if (!orig.on) return;
+  orig.sync = true;
+  orig.bars = barTimes(api.tickCache);
+  // первый такт, где хоть кто-то играет
+  const n = curScore.masterBars.findIndex((m, i) => curScore.tracks.some((t) => t.staves[0].bars[i] && t.staves[0].bars[i].voices.some((v) => v.beats.some((b) => !b.isRest))));
+  orig.first = Math.max(0, n);
+  $('#view-player').classList.add('syncing');
+  $('#sync').classList.remove('hidden');
+  drawSync();
+}
+function stopSync() {
+  orig.sync = false;
+  $('#sync').classList.add('hidden');
+  $('#view-player').classList.remove('syncing');
+}
+const nearBar = (ms) => orig.bars.reduce((a, b) => (Math.abs(b.ms - ms) < Math.abs(a.ms - ms) ? b : a));
+function drawSync() {
+  const n = orig.pts.length;
+  $('#sync-bar').classList.toggle('hidden', n > 0);
+  $('#sync-fine').classList.toggle('hidden', !n);
+  $('#sync-bar b').textContent = orig.first + 1;
+  $('#sync-text').textContent = !n ? 'Включи видео. Как только услышишь первую ноту этого такта, нажми кнопку.'
+    : n === 1 ? 'Таб поехал. Если уплывает, нажми ещё раз ровно в начале любого такта, лучше ближе к концу песни.' : `Точек: ${n}. Где таб уплывает, нажми в начале такта ещё раз.`;
+  $('#sync-hit').textContent = !n ? `Такт ${orig.first + 1} — сейчас!` : `Начало такта ${nearBar(toTab(orig.pts, orig.v.now())).bar + 1}`;
+}
+$$('#sync-bar button').forEach((b) => (b.onclick = () => { orig.first = Math.max(0, Math.min(curScore.masterBars.length - 1, orig.first + +b.dataset.d)); drawSync(); }));
+$('#sync-hit').onclick = () => {
+  if (orig.v.state !== 'play') return toast('Сначала включи видео');
+  const vid = orig.v.now(), was = orig.pts.length;
+  const bar = was ? nearBar(toTab(orig.pts, vid)) : orig.bars.find((b) => b.bar === orig.first) || orig.bars[0];
+  const pts = addAnchor(orig.pts, bar.ms, vid);
+  if (!pts) return toast('Не похоже на начало такта. Попробуй ещё раз');
+  orig.pts = pts;
+  saveOrig({ v: origRec().v, pts });
+  if (!was) onVideoState('play');
+  drawSync();
+};
+$$('#sync-fine button').forEach((b) => (b.onclick = () => {
+  orig.pts = orig.pts.map(([t, v]) => [t, v + +b.dataset.ms]);
+  saveOrig({ v: origRec().v, pts: orig.pts });
+}));
+$('#sync-reset').onclick = () => { api.pause(); orig.pts = []; saveOrig({ v: origRec().v, pts: [] }); drawSync(); };
+$('#sync-done').onclick = () => {
+  if (!orig.pts.length) { stopOriginal(); return; }
+  stopSync();
+};
+
 /* ---------- Пустой плеер, клавиатура, офлайн ---------- */
 $('#empty-find').onclick = () => { showView('songs'); $('#search-input').focus(); };
 $('#empty-riff').onclick = () => showView('riff');
@@ -2392,8 +2752,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === ' ') { e.preventDefault(); if (!e.repeat) playPause(); }
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();
-    const m = curScore.masterBars, i = barAt(api.tickPosition) + (e.key === 'ArrowRight' ? 1 : -1);
-    api.tickPosition = m[Math.max(0, Math.min(m.length - 1, i))].start;
+    const o = playOrder(curScore), i = orderAt(curScore, api.tickPosition) + (e.key === 'ArrowRight' ? 1 : -1);
+    api.tickPosition = o[Math.max(0, Math.min(o.length - 1, i))].start;
   }
 });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
