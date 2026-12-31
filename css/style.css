@@ -571,13 +571,20 @@ textarea.field { font: 16px/1.35 ui-monospace, Menlo, Consolas, monospace; resiz
 .video { flex: none; height: 204px; margin: 0 12px 8px; border-radius: 16px; overflow: hidden; background: #000; }
 .video iframe { display: block; width: 100%; height: 100%; border: 0; }
 .orig-bar { display: flex; gap: 8px; margin: 0 20px 8px; overflow-x: auto; scrollbar-width: none; flex: none; }
-.orig-bar .chip { height: 34px; padding: 0 14px; font-size: 13px; }
+.orig-bar .chip { height: 38px; padding: 0 12px; font-size: 13px; flex: none; }
+#orig-other { display: grid; place-items: center; width: 38px; padding: 0; }
 .original .play-row, .original .riff-chips, .practicing .orig-bar, .syncing .songmap, .syncing .ctrl-row, .syncing .loop-bar, .syncing .seek, .syncing .orig-bar, .syncing .play-row { display: none; }
 .original .ctrl-row { margin-bottom: 0; }
-#btn-orig { color: var(--muted); }
-#btn-orig.has { color: var(--text); }
-#btn-orig.on { color: var(--amber); }
-.no-song #btn-orig { display: none; }
+.src-seg { flex: 1; min-width: 190px; padding: 3px; }
+.src-seg button { min-height: 32px; padding: 4px 8px; font-size: 14px; }
+.src-seg button.on { color: var(--amber); }
+.no-song .orig-bar { display: none; }
+.yt-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; border-radius: 14px; text-align: left; }
+.yt-item.on { background: var(--amber-soft); }
+.yt-item img { flex: none; width: 80px; height: 60px; object-fit: cover; border-radius: 10px; background: var(--s2); }
+.yt-item span { min-width: 0; }
+.yt-item b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; line-height: 1.25; }
+.yt-item small { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
 .yt-find { display: inline-flex; align-items: center; margin: 8px 0; text-decoration: none; }
 .sync { padding: 12px; border-radius: 16px; background: var(--s1); }
 .sync p { margin: 0 0 10px; font-size: 14px; line-height: 1.4; color: var(--muted); }
@@ -598,7 +605,8 @@ textarea.field { font: 16px/1.35 ui-monospace, Menlo, Consolas, monospace; resiz
 .original .stage.lane .highway, .stage.low.lane .highway { bottom: 0; }
 @media (max-height: 740px) {
   .video { height: 200px; }
-  .original .orig-bar, .syncing #sync-text { display: none; }
+  .syncing #sync-text { display: none; }
+  .original #orig-sync, .original #orig-other { display: none; }
   .sync { padding: 8px; }
   .sync .primary { height: 52px; }
 }
