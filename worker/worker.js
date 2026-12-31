@@ -243,8 +243,9 @@ async function ytGet(path, params, key) {
   const res = await fetch(YT + path + '?' + new URLSearchParams({ ...params, key }));
   const data = await res.json().catch(() => ({}));
   if (res.ok) return data;
-  const why = (((data.error || {}).errors || [])[0] || {}).reason || '';
-  throw new Error(res.status === 429 || /quota|rateLimit/i.test(why) ? 'YT_LIMIT' : 'YT_KEY');
+  const err = data.error || {};
+  const why = [...(err.details || []), ...(err.errors || [])].map((x) => x.reason).filter(Boolean).join(' ') || String(res.status);
+  throw Object.assign(new Error(res.status === 429 || /quota|rateLimit/i.test(why) ? 'YT_LIMIT' : 'YT_KEY'), { why }); // why — код причины от Google, видно в ответе воркера
 }
 const isoMs = (s) => { const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(s || '') || []; return (((+m[1] || 0) * 24 + (+m[2] || 0)) * 60 + (+m[3] || 0)) * 60000 + (+m[4] || 0) * 1000; };
 
@@ -344,7 +345,7 @@ export default {
       }
       return json({ ok: true, usage: ['/search?q=...', '/versions?id=...', '/file?id=...', '/original?artist=...&title=...'] });
     } catch (e) {
-      return json({ error: String(e.message || e) }, 502);
+      return json({ error: String(e.message || e), why: e.why }, 502);
     }
   },
 };
