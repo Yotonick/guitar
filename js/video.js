@@ -105,7 +105,7 @@ export async function createVideo(box, id, on) {
       playerVars: { playsinline: 1, rel: 0, origin: location.origin },
       events: {
         onReady: () => { clearTimeout(late); ok(); },
-        onError: (e) => { const t = YT_ERR[e.data] || 'Видео не играет'; clearTimeout(late); no(new Error(t)); if (!dead) on.error(t); },
+        onError: (e) => { const t = YT_ERR[e.data] || 'Видео не играет'; clearTimeout(late); no(Object.assign(new Error(t), { code: e.data })); if (!dead) on.error(t, e.data); },
         onPlaybackRateChange: (e) => { rate = e.data; on.rate(rate); },
         onStateChange: (e) => {
           state = { 0: 'end', 1: 'play', 2: 'pause', 3: 'load', 5: 'idle' }[e.data] || 'load';

@@ -73,6 +73,20 @@ export async function fetchVersions(id) {
   return Array.isArray(list) ? list : [];
 }
 
+// оригинал на YouTube: { shared: {v,pts}|null, list: [{v,title,channel,ms,sure}] }
+export async function findOriginal(song, more) {
+  const q = new URLSearchParams({ id: song.id || '', artist: song.artist || '', title: song.title || '', ms: Math.round(song.ms || 0) });
+  if (more) q.set('list', '1');
+  const r = await (await apiFetch('/original?' + q)).json();
+  if (!Array.isArray(r.list)) throw new Error('YT_NO_KEY'); // старый воркер: адреса /original у него нет
+  return r;
+}
+// точки синхронизации для всех, кто откроет этот же таб; не вышло — остаются на устройстве
+export function shareSync(id, v, pts) {
+  const base = getApiBase();
+  if (base) fetch(`${base}/sync?id=${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ v, pts }) }).catch(() => {});
+}
+
 // «Duality 2», «Duality 3» — версии «Duality». «Song 2» остаётся собой: песни «Song» у группы нет.
 // «Кино» из русского архива и «Kino» с GProTab — одна группа
 const RU = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' };
@@ -99,6 +113,8 @@ export function errText(e) {
   if (/ответил 404/.test(m)) return 'Этой версии больше нет на сайте. Выбери другую';
   if (/ответил \d+|^HTTP 5/.test(m)) return 'Сайт с табами сейчас не отвечает. Попробуй через пару минут';
   if (/HTTP 429/.test(m)) return 'Слишком много запросов. Подожди минуту';
+  if (m === 'YT_LIMIT') return 'Поиск YouTube на сегодня исчерпан. Вставь ссылку сам';
+  if (m === 'YT_NO_KEY' || m === 'YT_KEY') return 'Поиск YouTube не подключён в воркере. Вставь ссылку сам';
   return m || 'Что-то пошло не так';
 }
 

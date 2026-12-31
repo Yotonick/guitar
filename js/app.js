@@ -8,7 +8,7 @@ import { trainLead, addLead, LEAD_VERSION } from './leadai.js';
 import { repairTex } from './texfix.js';
 import { installAmpHook, setAmp, AMP, loadAmpPrefs, saveAmpPrefs } from './amp.js';
 import { initScales } from './scales.js';
-import { store, getApiBase, setApiBase, searchSongs, fetchTab, fetchFile, forgetFile, fetchVersions, groupVersions, errText, findSame, isOldId, isOwn, saveOwn, flat, favorites, history } from './data.js';
+import { store, getApiBase, setApiBase, searchSongs, fetchTab, fetchFile, forgetFile, fetchVersions, findOriginal, shareSync, groupVersions, errText, findSame, isOldId, isOwn, saveOwn, flat, favorites, history } from './data.js';
 import { analyse, pickRoles } from './songmap.js';
 import { planLesson } from './lesson.js';
 import { parseTextTab } from './texttab.js';
@@ -1017,10 +1017,11 @@ function updateHeader() {
 
 function updateOrigBtn() {
   const can = curSong && curSong.id && !curSong.riff && !curSong.jam;
-  $('#btn-orig').classList.toggle('hidden', !can);
-  $('#btn-orig').classList.toggle('has', !!can && !!origRec());
-  $('#btn-orig').classList.toggle('on', orig.on);
-  ['#tile-sync', '#tile-other'].forEach((id) => $(id).classList.toggle('hidden', !orig.on));
+  $('#orig-bar').classList.toggle('hidden', !can);
+  const video = orig.on || !!orig.finding;
+  $('#src-synth').classList.toggle('on', !video);
+  $('#src-orig').classList.toggle('on', video);
+  ['#orig-sync', '#orig-other', '#tile-sync', '#tile-other'].forEach((id) => $(id).classList.toggle('hidden', !orig.on));
 }
 const curRiffId = () => curSong && curSong.riffSaved;
 function updateFav() {
@@ -2624,11 +2625,22 @@ function setPlayerMode(mode) {
   api.updateSettings();
   api.loadMidiForScore();
 }
-function askVideo() {
+// «Enter Sandman 2» в каталоге — вторая версия таба, а не название песни
+function origQuery() {
+  const cut = curSong.title.replace(/\s+\d+$/, '');
+  const title = cut !== curSong.title && curScore && flat(curScore.title || '') === flat(cut) ? cut : curSong.title;
+  const bars = api.tickCache ? barTimes(api.tickCache) : [];
+  return { id: curSong.srcId || '', artist: curSong.artist || (curScore && curScore.artist) || '', title, ms: bars.length ? bars[bars.length - 1].ms : 0 };
+}
+const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+// список найденных видео; ссылка — запасной вариант
+function askVideo(found) {
   openSheet('Оригинал с YouTube', (body) => {
-    const q = encodeURIComponent(`${curSong.artist || ''} ${curSong.title}`.trim());
-    body.innerHTML = `<div class="mixhint">Найди песню на YouTube, нажми там «Поделиться» → «Копировать ссылку» и вставь её сюда. Лучше студийная запись: в клипах бывают вставки.</div>
-      <a class="chip yt-find" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${q}">Найти на YouTube ↗</a>
+    const query = origQuery(), song = curSong;
+    const q = encodeURIComponent(`${query.artist} ${query.title}`.trim());
+    body.innerHTML = `<div class="yt-list"><div class="spinner-line">Ищу на YouTube…</div></div>
+      <h3>Или своя ссылка</h3>
+      <a class="chip yt-find" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${q}">Открыть YouTube ↗</a>
       <input class="field" id="yt-link" type="url" inputmode="url" placeholder="https://youtu.be/…" autocomplete="off"><button class="primary">Включить</button>`;
     $('.yt-find', body).addEventListener('click', (e) => { if (tg && tg.initData && tg.openLink) { e.preventDefault(); tg.openLink(e.currentTarget.href); } });
     $('.primary', body).onclick = () => {
@@ -2637,21 +2649,67 @@ function askVideo() {
       closeSheet();
       startOriginal({ v: id, pts: [] });
     };
+    const box = $('.yt-list', body);
+    const show = ({ shared, list, why }) => {
+      if (!box.isConnected || curSong !== song) return;
+      const now = (origRec() || {}).v;
+      box.innerHTML = list.length ? '' : `<div class="mixhint">${esc(why || 'Похожих видео не нашлось.')}</div>`;
+      for (const x of list) {
+        const b = document.createElement('button');
+        b.className = 'yt-item' + (x.v === now ? ' on' : '');
+        b.innerHTML = `<img src="https://i.ytimg.com/vi/${esc(x.v)}/default.jpg" alt="" loading="lazy"><span><b>${esc(x.title)}</b><small>${esc(x.channel)} · ${mmss(x.ms)}</small></span>`;
+        b.onclick = () => {
+          closeSheet();
+          const old = origRec();
+          startOriginal(old && old.v === x.v ? old : shared && shared.v === x.v ? shared : { v: x.v, pts: [] });
+        };
+        box.append(b);
+      }
+    };
+    if (found) show(found);
+    else findOriginal(query, true).then(show).catch((e) => { box.innerHTML = `<div class="mixhint">${esc(errText(e))}</div>`; });
   });
 }
-async function startOriginal(rec) {
+// нажали «Оригинал»: своё видео, потом общее с точками, потом лучшее из поиска
+async function openOriginal() {
+  if (orig.finding) return;
+  if (!playerReady) return toast('Звуки ещё грузятся — секунду');
+  const mine = origRec();
+  if (mine) return startOriginal(mine);
+  if (!getApiBase()) return askVideo({ list: [], why: 'Поиск не подключён. Вставь ссылку сам' });
+  const song = curSong;
+  orig.finding = true;
+  updateOrigBtn();
+  $('#video').classList.remove('hidden');
+  $('#video').innerHTML = '<div class="spinner-line">Ищу оригинал на YouTube…</div>';
+  let r = null, err = null;
+  try { r = await findOriginal(origQuery()); } catch (e) { err = e; }
+  orig.finding = false;
+  if (!orig.on && !orig.busy) $('#video').classList.add('hidden');
+  updateOrigBtn();
+  if (curSong !== song || currentView !== 'player' || orig.on || orig.busy) return;
+  if (err) return askVideo({ list: [], why: errText(err) });
+  if (r.shared) { await startOriginal(r.shared); if (orig.on && orig.pts.length) toast('Таб уже подстроен под это видео', 3000); return; }
+  const sure = r.list.filter((x) => x.sure);
+  if (!sure.length) return askVideo(r); // уверенного варианта нет: пусть выберет сам
+  startOriginal({ v: sure[0].v, pts: [] }, sure.slice(1));
+}
+// spare — запасные видео: если автор запретил показ, берём следующее
+async function startOriginal(rec, spare = []) {
   if (!api || !curScore || orig.busy) return;
   stopPractice(); stopTogether(); stopLesson();
   const score = curScore, tick = orig.on ? 0 : api.tickPosition, back = api.settings.player.playerMode;
-  api.pause();
+  if (api.playerState === 1) api.pause();
   if (orig.v) { orig.v.destroy(); orig.v = null; }
   orig.busy = true;
   $('#video').classList.remove('hidden');
   $('#video').innerHTML = '<div class="spinner-line">Открываю YouTube…</div>';
+  const next = () => startOriginal({ v: spare[0].v, pts: [] }, spare.slice(1));
   let v = null;
-  try { v = await createVideo($('#video'), rec.v, { state: onVideoState, time: onVideoTime, rate: showRate, error: (t) => toast(t, 5000) }); }
+  try { v = await createVideo($('#video'), rec.v, { state: onVideoState, time: onVideoTime, rate: showRate, error: (t, code) => (code && spare.length && orig.v === v && !orig.pts.length ? next() : toast(t, 5000)) }); }
   catch (e) {
     orig.busy = false;
+    if (e.code && spare.length && score === curScore && currentView === 'player') return next();
     if (orig.on) { orig.on = false; leaveOriginal({}); } else $('#video').classList.add('hidden');
     return toast(e.message, 5000);
   }
@@ -2662,7 +2720,7 @@ async function startOriginal(rec) {
     return;
   }
   if (!orig.on) orig.mode = back;
-  Object.assign(orig, { on: true, v, key: songKey(), pts: rec.pts || [], back: null });
+  Object.assign(orig, { on: true, v, key: songKey(), pts: rec.pts || [], back: null, fresh: false });
   if (!origRec() || origRec().v !== rec.v) saveOrig({ v: rec.v, pts: orig.pts });
   sounds.away(true);
   setPlayerMode(window.alphaTab.PlayerMode.EnabledExternalMedia);
@@ -2681,7 +2739,6 @@ async function startOriginal(rec) {
     pause() { clearTimeout(orig.playT); v.pause(); },
   };
   $('#view-player').classList.add('original');
-  $('#orig-bar').classList.remove('hidden');
   restorePlayer(tick);
   onSounds({ ready: true });
   updateOrigBtn();
@@ -2717,7 +2774,6 @@ function leaveOriginal(back) {
   orig.v = null;
   orig.back = { tick: 0, ...back };
   $('#video').classList.add('hidden');
-  $('#orig-bar').classList.add('hidden');
   $('#view-player').classList.remove('original');
   sounds.away(false);
   setPlayerMode(orig.mode);
@@ -2725,17 +2781,12 @@ function leaveOriginal(back) {
   $('#btn-speed').textContent = Math.round(speed * 100) + '%';
   updateOrigBtn();
 }
-$('#btn-orig').onclick = () => {
-  if (orig.on) return stopOriginal();
-  if (!playerReady) return toast('Звуки ещё грузятся — секунду');
-  const r = origRec();
-  r ? startOriginal(r) : askVideo();
-};
-$('#orig-synth').onclick = () => stopOriginal();
-$('#orig-other').onclick = askVideo;
+$('#src-synth').onclick = () => { if (orig.on) stopOriginal(); };
+$('#src-orig').onclick = () => { if (!orig.on && !orig.busy) openOriginal(); };
+$('#orig-other').onclick = () => askVideo();
 $('#orig-sync').onclick = () => startSync();
 $('#tile-sync').onclick = () => { closeDrawers(); startSync(); };
-$('#tile-other').onclick = askVideo;
+$('#tile-other').onclick = () => askVideo();
 
 /* Подстройка: нажимаешь в начале такта, таб прилипает к видео. Одной точки хватает, чтобы пошло;
    чем больше точек по песне, тем точнее (живая запись плавает по темпу). */
@@ -2773,17 +2824,21 @@ $('#sync-hit').onclick = () => {
   const pts = addAnchor(orig.pts, bar.ms, vid);
   if (!pts) return toast('Не похоже на начало такта. Попробуй ещё раз');
   orig.pts = pts;
+  orig.fresh = true;
   saveOrig({ v: origRec().v, pts });
   if (!was) onVideoState('play');
   drawSync();
 };
 $$('#sync-fine button').forEach((b) => (b.onclick = () => {
   orig.pts = orig.pts.map(([t, v]) => [t, v + +b.dataset.ms]);
+  orig.fresh = true;
   saveOrig({ v: origRec().v, pts: orig.pts });
 }));
 $('#sync-reset').onclick = () => { api.pause(); orig.pts = []; saveOrig({ v: origRec().v, pts: [] }); drawSync(); };
 $('#sync-done').onclick = () => {
   if (!orig.pts.length) { stopOriginal(); return; }
+  if (orig.fresh && curSong.srcId) shareSync(curSong.srcId, origRec().v, orig.pts); // пригодится всем, кто откроет этот таб
+  orig.fresh = false;
   stopSync();
 };
 
